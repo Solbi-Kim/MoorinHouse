@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="a" data-name="레이어 1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 180 180">
+  <defs>
+    <style>
+      .c {
+        fill: #d0cbc5;
+      }
+
+      .d {
+        fill: #bfb9b5;
+      }
+
+      .e {
+        fill: url(#b);
+      }
+    </style>
+    <linearGradient id="b" data-name="무제 그라디언트 463" x1="62.62" y1="141.43" x2="62.62" y2="35.83" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffded6"/>
+      <stop offset=".25" stop-color="#fcdad3"/>
+      <stop offset=".47" stop-color="#f6cfcb"/>
+      <stop offset=".69" stop-color="#ecbcbe"/>
+      <stop offset=".9" stop-color="#dea2ac"/>
+      <stop offset="1" stop-color="#d694a2"/>
+    </linearGradient>
+  </defs>
+  <path class="c" d="M129.24,53.71l23.72,46.84c13.99,27.62-6.09,60.28-37.04,60.28h-23.37c-51.37,0-84.68-54.19-61.47-100.03l3.59-7.09c19.62-38.75,74.95-38.75,94.57,0Z"/>
+  <path class="d" d="M115.92,160.83c30.96,0,51.03-32.66,37.04-60.28l-23.72-46.84c-19.62-38.75-74.95-38.75-94.57,0,21.85-39.24,71.07-29.44,77.17,6.69,6.1,36.13,4.07,100.43,4.07,100.43Z"/>
+  <path class="e" d="M38.57,103.81c8.29,28.18,29.03,44.34,50.69,34.93-27.51-33.33,21.4-111.49-23.4-102.14-23.36,8.93-35.58,39.03-27.29,67.21Z"/>
+</svg>
