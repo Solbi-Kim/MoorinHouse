@@ -41,9 +41,9 @@ export const BASE_PLANTS = [
 ];
 
 export const BASE_STAIRS = [
-  { id: 'stair_1', label: '수납 계단', gridSize: [9, 18], isStair: true, modelUrl: '/models/stairs/stair_1.glb' },
-  { id: 'stair_2', label: '모던 계단', gridSize: [8, 18], isStair: true, modelUrl: '/models/stairs/stair_2.glb' },
-  { id: 'stair_3', label: '선반 계단', gridSize: [9, 18], isStair: true, modelUrl: '/models/stairs/stair_3.glb' },
+  { id: 'stair_1', label: '수납 계단', gridSize: [9, 18], isStair: true, modelUrl: `${import.meta.env.BASE_URL}models/stairs/stair_1.glb` },
+  { id: 'stair_2', label: '모던 계단', gridSize: [8, 18], isStair: true, modelUrl: `${import.meta.env.BASE_URL}models/stairs/stair_2.glb` },
+  { id: 'stair_3', label: '선반 계단', gridSize: [9, 18], isStair: true, modelUrl: `${import.meta.env.BASE_URL}models/stairs/stair_3.glb` },
 ];
 
 export const BASE_LAMPS = [
