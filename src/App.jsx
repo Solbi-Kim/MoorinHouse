@@ -1837,9 +1837,10 @@ const App = () => {
       }
       if (stateRef.current.gameState !== 'playing') { const targetRoomForCam = stateRef.current.rooms[stateRef.current.selectedRoomIndex] || {pos: [0,0,0]}; const center = new THREE.Vector3(targetRoomForCam.pos[0], targetRoomForCam.pos[1] + 6, targetRoomForCam.pos[2]).applyEuler(house.rotation); stateRef.current.cameraFocusPoint.lerp(center, 0.08); camera.position.copy(stateRef.current.cameraFocusPoint).add(new THREE.Vector3(1000, 1000, 1000)); camera.lookAt(stateRef.current.cameraFocusPoint); camera.zoom = THREE.MathUtils.lerp(camera.zoom, stateRef.current.targetZoom, 0.1); camera.updateProjectionMatrix(); }
       if (refs.current.previewRoomGroup) { const pulse = 0.3 + Math.abs(Math.sin(time * 0.004)) * 0.5; refs.current.previewRoomGroup.traverse(child => { if (child.isMesh && child.material) { child.material.opacity = pulse; child.material.emissive = new THREE.Color('#4f46e5'); child.material.emissiveIntensity = pulse * 0.6; } }); }
+      const renderStartedAt = samplePerformance ? performance.now() : 0;
       renderer.clear();
       renderer.render(scene, camera);
-      samplePerformance?.(frameStartedAt, renderer.info.render);
+      samplePerformance?.(frameStartedAt, renderStartedAt, renderer);
     }; animate();
     
     const handleKeyDown = (event) => {
