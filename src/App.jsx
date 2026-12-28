@@ -4,9 +4,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   Sun, Moon, RotateCcw, Check, X, RotateCw,
   ChevronUp, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
-  Gamepad2, Bed, Sofa, Monitor, Leaf, Lamp as LampIcon,
+  Gamepad2, Armchair, Bed, Sofa, Monitor, Leaf, Lamp as LampIcon,
   Hammer, Eye, Coins, Tv, Image as ImageIcon, AppWindow, Trash2, Palette,
-  Info, Briefcase, Cloud, CloudUpload, CheckCircle2, LogIn,
+  Info, Briefcase, Cloud, CloudUpload, CheckCircle2, LogIn, DoorClosed,
 } from 'lucide-react';
 
 // --- [External App Modules] ---
@@ -33,7 +33,9 @@ import {
 } from './gameConfig';
 import {
   BASE_BEDS,
+  BASE_CHAIRS,
   BASE_DESKS,
+  BASE_DOORS,
   BASE_ELECTRONICS,
   BASE_FRAMES,
   BASE_LAMPS,
@@ -42,10 +44,11 @@ import {
   BASE_STAIRS,
   BASE_WINDOWS,
 } from './furnitureData';
-import { createBox, disposeThreeObject, getCachedGeometry, getCachedMaterial, getCachedTexture } from './threeCache';
+import { createBox, disposeThreeObject, getCachedGeometry, getCachedMaterial, getCachedTexture, retainGeometry } from './threeCache';
 import { useHorizontalMouseScroll } from './useHorizontalMouseScroll';
 import { GameSelection, GravityTetrisGame, Match3Game, PixelPuzzleGame } from './minigames';
 import MusicPlayer from './MusicPlayer';
+import AccountPerformanceMonitor from './PerformanceMonitor';
 import murinBodySvg from './assets/murin-parts/body.svg?raw';
 import murinBodyHappySvg from './assets/murin-parts/body_happy.svg?raw';
 import murinEarLeftSvg from './assets/murin-parts/ear-left.svg?raw';
@@ -63,16 +66,128 @@ const createDefaultRooms = () => [{ id: 0, pos: [0, 0, 0], color: '#ffffff', fur
 // --- [가구 카테고리] ---
 const FURNITURE_CATEGORIES = [
   { id: 'bed', label: '침대', icon: Bed, items: BASE_BEDS.map(i => ({...i, typeId: i.id})) }, { id: 'sofa', label: '소파', icon: Sofa, items: BASE_SOFAS.map(i => ({...i, typeId: i.id})) },
+  { id: 'chair', label: '의자', icon: Armchair, items: BASE_CHAIRS.map(i => ({...i, typeId: i.id})) },
   { id: 'desk', label: '책상', icon: Monitor, items: BASE_DESKS.map(i => ({...i, typeId: i.id})) }, { id: 'window', label: '창문', icon: AppWindow, items: BASE_WINDOWS.map(i => ({...i, typeId: i.id})) },
+  { id: 'door', label: '문', icon: DoorClosed, items: BASE_DOORS.map(i => ({...i, typeId: i.id})) },
   { id: 'elec', label: '전자', icon: Tv, items: BASE_ELECTRONICS.map(i => ({...i, typeId: i.id})) }, { id: 'frame', label: '액자', icon: ImageIcon, items: BASE_FRAMES.map(i => ({...i, typeId: i.id})) },
   { id: 'plant', label: '식물', icon: Leaf, items: BASE_PLANTS.map(i => ({...i, typeId: i.id})) }, { id: 'lamp', label: '조명', icon: LampIcon, items: BASE_LAMPS.map(i => ({...i, typeId: i.id})) },
   { id: 'stair', label: '계단', icon: ArrowUp, items: BASE_STAIRS.map(i => ({...i, typeId: i.id})) },
 ];
 
 const STAIR_WALL_SIDE_HALF = {
-  stair_1: 2.28,
-  stair_2: 2.2,
-  stair_3: 2.28,
+  stair_2: 1.25,
+  stair_3: 2.5,
+};
+
+const LADDER_CENTER_Y = (ROOM_SIZE + WALL_THICKNESS) / 2;
+const MURIN_FOOTPRINT = [[0, 0], [-0.33, 0], [0.33, 0], [0, -0.33], [0, 0.33]];
+const FLOOR_SURFACE_Y = WALL_THICKNESS / 2;
+const MURIN_JUMP_MS = 620;
+const MURIN_JUMP_HEIGHT = 1.65;
+const MURIN_UNDER_DESK_CLEARANCE = 1.85;
+const WALK_LIMIT = ROOM_SIZE / 2 - 0.5;
+const STAIR_CROSSING = H_OFFSET / 2;
+const [DOOR_WIDTH, DOOR_HEIGHT] = BASE_DOORS[0].gridSize.map(size => size * CELL_SIZE);
+const DOOR_CENTER_Y = FLOOR_SURFACE_Y + DOOR_HEIGHT / 2;
+const DOOR_WALL_LIMIT = (ROOM_SIZE - DOOR_WIDTH) / 2;
+const DOOR_WALL_DEPTH = -ROOM_SIZE / 2 + 0.125;
+const DOOR_THRESHOLD = WALK_LIMIT - 0.22;
+const DOOR_OPEN_MS = 220;
+const DOOR_HOLD_MS = 120;
+const DOOR_CLOSE_MS = 260;
+const DOOR_IDS = new Set(BASE_DOORS.map(item => item.id));
+
+const isLeftWall = rotation => Math.abs(Math.sin(rotation || 0)) > 0.5;
+const doorAlongWall = door => THREE.MathUtils.clamp(door.pos[isLeftWall(door.rotation) ? 2 : 0], -DOOR_WALL_LIMIT, DOOR_WALL_LIMIT);
+
+const getDoorDestination = (rooms, roomIndex, doorIndex) => {
+  const room = rooms[roomIndex];
+  const door = room?.furniture[doorIndex];
+  if (!door || !DOOR_IDS.has(door.id)) return null;
+
+  const left = isLeftWall(door.rotation);
+  const dx = left ? -H_OFFSET : H_OFFSET;
+  const destinationIndex = rooms.findIndex(candidate => Math.hypot(
+    candidate.pos[0] - room.pos[0] - dx,
+    candidate.pos[1] - room.pos[1],
+    candidate.pos[2] - room.pos[2] + dx,
+  ) < 1);
+  if (destinationIndex < 0) return null;
+
+  const wallDoors = (targetRoom, side) => targetRoom.furniture.map((item, index) => ({ item, index }))
+    .filter(({ item }) => DOOR_IDS.has(item.id) && isLeftWall(item.rotation) === side)
+    .sort((a, b) => doorAlongWall(a.item) - doorAlongWall(b.item));
+  const slot = wallDoors(room, left).findIndex(entry => entry.index === doorIndex);
+  const destination = wallDoors(rooms[destinationIndex], !left)[slot];
+  return destination ? { roomIndex: destinationIndex, doorIndex: destination.index, door: destination.item } : null;
+};
+
+const findTouchedDoor = (rooms, roomIndex, offset, motion) => {
+  const room = rooms[roomIndex];
+  for (const [index, door] of (room?.furniture ?? []).entries()) {
+    if (!DOOR_IDS.has(door.id)) continue;
+    const left = isLeftWall(door.rotation);
+    const towardWall = left ? motion.x : motion.y;
+    const depth = left ? offset.x : offset.y;
+    const alongWall = left ? offset.y : offset.x;
+    if (towardWall >= -0.01 || depth > -DOOR_THRESHOLD || Math.abs(alongWall - doorAlongWall(door)) >= DOOR_WIDTH * 0.35) continue;
+    const destination = getDoorDestination(rooms, roomIndex, index);
+    if (destination) return { source: { roomIndex, doorIndex: index }, destination };
+  }
+  return null;
+};
+
+const findStairPassage = (rooms, roomIndex, offset, motion) => {
+  const room = rooms[roomIndex];
+  if (!room) return null;
+
+  for (const [lowerIndex, lower] of rooms.entries()) {
+    const ascending = lowerIndex === roomIndex;
+    if (!ascending && Math.abs(lower.pos[1] + V_OFFSET - room.pos[1]) >= 1) continue;
+
+    for (const stair of lower.furniture) {
+      if (stair.id !== 'stair_2' && stair.id !== 'stair_3') continue;
+      const dx = -Math.round(Math.sin(stair.rotation || 0));
+      const dz = -Math.round(Math.cos(stair.rotation || 0));
+      const direction = new THREE.Vector2(dx, dz);
+      const upper = [lower.pos[0] + dx * H_OFFSET, lower.pos[1] + V_OFFSET, lower.pos[2] + dz * H_OFFSET];
+      const upperIndex = rooms.findIndex(candidate => Math.hypot(candidate.pos[0] - upper[0], candidate.pos[1] - upper[1], candidate.pos[2] - upper[2]) < 1);
+      if (upperIndex < 0 || (!ascending && upperIndex !== roomIndex)) continue;
+
+      const halfWidth = stair.id === 'stair_2' ? 1.16 : 1.55;
+      const across = dx ? offset.y - stair.pos[2] : offset.x - stair.pos[0];
+      if (Math.abs(across) >= halfWidth) continue;
+
+      if (!ascending) direction.negate();
+      if (offset.dot(direction) <= WALK_LIMIT - 0.4 || motion.dot(direction) <= 0) continue;
+      return { direction, nextRoomIndex: ascending ? upperIndex : lowerIndex };
+    }
+  }
+  return null;
+};
+
+const getWallLadderPose = (side, alongWall = 0) => {
+  const wall = -ROOM_SIZE / 2 + 0.22;
+  return side === 'left'
+    ? { pos: [wall, LADDER_CENTER_Y, alongWall], rotation: Math.PI / 2 }
+    : { pos: [alongWall, LADDER_CENTER_Y, wall], rotation: 0 };
+};
+
+const getPlacedFurniturePose = (furniture) => {
+  if (DOOR_IDS.has(furniture.id)) {
+    const along = doorAlongWall(furniture);
+    const pos = isLeftWall(furniture.rotation) ? [DOOR_WALL_DEPTH, DOOR_CENTER_Y, along] : [along, DOOR_CENTER_Y, DOOR_WALL_DEPTH];
+    return { ...furniture, pos };
+  }
+  if (furniture.id === 'stair_2') {
+    const pos = [...furniture.pos];
+    const wallAxis = Math.abs(Math.sin(furniture.rotation || 0)) > 0.5 ? 2 : 0;
+    pos[wallAxis] = -ROOM_SIZE / 2 + STAIR_WALL_SIDE_HALF.stair_2;
+    return { ...furniture, pos };
+  }
+  if (furniture.id !== 'stair_1' || furniture.pos[1] >= WALL_THICKNESS) return furniture;
+  const side = Math.abs(Math.sin(furniture.rotation || 0)) > 0.5 ? 'back' : 'left';
+  return { ...furniture, ...getWallLadderPose(side) };
 };
 
 const gltfLoader = new GLTFLoader();
@@ -91,7 +206,11 @@ const getStairWallSnapPose = (id, wallSide) => {
   };
 };
 
-const findStairModelInfo = (typeId) => BASE_STAIRS.find(item => item.id === typeId && item.modelUrl);
+const findFurnitureModelInfo = (typeId) => {
+  const item = FURNITURE_CATEGORIES.flatMap(category => category.items).find(entry => entry.typeId === typeId);
+  if (!item) return null;
+  return item.modelUrl ? item : { ...item, modelUrl: `${import.meta.env.BASE_URL}models/furniture/${typeId}.glb` };
+};
 
 const loadGlbModel = (url) => {
   if (glbModelCache.has(url)) return Promise.resolve(glbModelCache.get(url));
@@ -101,6 +220,7 @@ const loadGlbModel = (url) => {
     gltfLoader.load(
       url,
       (gltf) => {
+        gltf.scene.traverse(child => { if (child.isMesh && child.geometry) retainGeometry(child.geometry); });
         glbModelCache.set(url, gltf.scene);
         glbModelPromises.delete(url);
         resolve(gltf.scene);
@@ -125,7 +245,6 @@ const cloneGlbScene = (scene, opacity = 1) => {
   const clone = scene.clone(true);
   clone.traverse((child) => {
     if (!child.isMesh) return;
-    if (child.geometry) child.geometry = child.geometry.clone();
     const cloneMaterial = (mat) => {
       const nextMat = mat ? mat.clone() : new THREE.MeshStandardMaterial({ color: '#cbd5e1' });
       if (opacity < 1) {
@@ -144,7 +263,7 @@ const cloneGlbScene = (scene, opacity = 1) => {
   return clone;
 };
 
-const applyGlbModelToGroup = (group, scene, modelInfo, opacity) => {
+const applyGlbModelToGroup = (group, scene, modelInfo, opacity, color) => {
   const model = cloneGlbScene(scene, opacity);
   const scale = modelInfo.modelScale ?? 1;
   const offset = modelInfo.modelOffset ?? [0, 0, 0];
@@ -155,22 +274,23 @@ const applyGlbModelToGroup = (group, scene, modelInfo, opacity) => {
   model.traverse((child) => {
     if (!child.isMesh && !child.isSprite) return;
     if (group.userData.meshUserData) child.userData = { ...child.userData, ...group.userData.meshUserData };
-    if (group.userData.previewTintColor !== undefined && child.material && child.name !== 'furnitureBulb' && child.name !== 'furnitureGlowPart') {
-      const materials = Array.isArray(child.material) ? child.material : [child.material];
-      materials.forEach((mat) => {
-        if (!mat) return;
-        mat.color?.set(group.userData.previewTintColor);
-        mat.transparent = true;
-        mat.opacity = 0.7;
-      });
+    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    for (const mat of materials) {
+      if (mat.userData.furniturePaint !== undefined) mat.color.set(color).multiplyScalar(mat.userData.furniturePaint);
+      if (mat.userData.windowGlass) mat.depthWrite = false;
+      if (child.name === 'furnitureBulb') {
+        mat.emissive.set(color).lerp(new THREE.Color('white'), modelInfo.isFloorLight ? 0.5 : 0.3);
+        mat.emissiveIntensity = 0;
+      }
     }
   });
   group.add(model);
+  if (group.userData.previewTintColor !== undefined) applyPreviewTint(model, group.userData.previewTintColor);
 };
 
 const applyPreviewTint = (root, color, cloneMaterials = false) => {
   root.traverse((child) => {
-    if ((!child.isMesh && !child.isSprite) || child.name === 'furnitureBulb' || child.name === 'furnitureGlowPart' || !child.material) return;
+    if ((!child.isMesh && !child.isSprite) || child.name === 'furnitureGlowPart' || !child.material) return;
     if (cloneMaterials) {
       child.material = Array.isArray(child.material)
         ? child.material.map(mat => mat?.clone?.() ?? mat)
@@ -179,9 +299,10 @@ const applyPreviewTint = (root, color, cloneMaterials = false) => {
     const materials = Array.isArray(child.material) ? child.material : [child.material];
     materials.forEach((mat) => {
       if (!mat) return;
-      mat.color?.set(color);
-      mat.transparent = true;
-      mat.opacity = 0.7;
+      if (child.name !== 'furnitureBulb') mat.color?.set(color);
+      mat.transparent = false;
+      mat.opacity = 1;
+      mat.depthWrite = true;
     });
   });
 };
@@ -390,26 +511,42 @@ const animateMurinParts = (parts, { time, isMoving, status, spinProgress, bodyTi
     rotation: earTwitch + perk,
     scaleY: 1 + click * 0.05,
   });
-  parts.updateOutline?.(parts);
+  if (parts.outlineStatus !== status || time - (parts.lastOutlineTime ?? 0) >= 33) {
+    parts.outlineStatus = status;
+    parts.lastOutlineTime = time;
+    parts.updateOutline?.(parts);
+  }
 };
 
-const attachGlbModelWhenReady = (group, modelInfo, opacity) => {
+const attachGlbModelWhenReady = (group, modelInfo, opacity, color) => {
   const { modelUrl } = modelInfo;
   group.userData.glbModelUrl = modelUrl;
 
+  const replaceModel = (scene) => {
+    for (const child of [...group.children]) {
+      if (child.isLight || child.getObjectByName('furnitureGlowPart')) continue;
+      const picture = child.getObjectByName('furniturePicture');
+      if (picture) {
+        picture.position.add(child.position);
+        group.add(picture);
+      }
+      disposeThreeObject(child);
+      group.remove(child);
+    }
+    applyGlbModelToGroup(group, scene, modelInfo, opacity, color);
+  };
+
   const cachedScene = glbModelCache.get(modelUrl);
   if (cachedScene) {
-    group.clear();
-    applyGlbModelToGroup(group, cachedScene, modelInfo, opacity);
+    replaceModel(cachedScene);
     return;
   }
 
   loadGlbModel(modelUrl)
     .then((scene) => {
       if (group.userData.glbModelUrl !== modelUrl) return;
-      group.children.forEach(child => disposeThreeObject(child));
-      group.clear();
-      applyGlbModelToGroup(group, scene, modelInfo, opacity);
+      replaceModel(scene);
+      group.userData.onModelReady?.();
     })
     .catch(() => {});
 };
@@ -425,7 +562,7 @@ const createPictureFrame = (w, h, d, typeId, frameColor, opacity) => {
     const baseTex = getCachedTexture(texType); const tex = baseTex.clone(); tex.needsUpdate = true;
     const picW = w - t*2; const picH = h - t*2; const ratio = picW / picH;
     if (ratio > 1) { tex.repeat.set(1, 1 / ratio); tex.offset.set(0, (1 - (1 / ratio)) / 2); } else { tex.repeat.set(ratio, 1); tex.offset.set((1 - ratio) / 2, 0); }
-    const pic = new THREE.Mesh(new THREE.BoxGeometry(picW, picH, 0.05), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8, transparent: opacity < 1, opacity })); pic.position.set(0, 0, d/2 - 0.025); 
+    const pic = new THREE.Mesh(new THREE.BoxGeometry(picW - 0.004, picH - 0.004, 0.05), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8, transparent: opacity < 1, opacity })); pic.name = 'furniturePicture'; pic.position.set(0, 0, d/2 - 0.025); 
     group.add(bTop, bBot, bLeft, bRight, bBack, pic); group.position.set(0, h/2, 0); return group;
 };
 
@@ -437,9 +574,10 @@ const createCrossGlow = (sizeX, sizeY, color) => {
 
 const create3DFurniture = (typeId, color, opacity = 1) => {
     const group = new THREE.Group(); const c = color; const darkC = new THREE.Color(c).multiplyScalar(0.85).getStyle(); const white = '#ffffff'; const mattressColor = '#f8fafc'; const pillowColor = '#f1f5f9'; const frameColor = c;
-    const glbModelInfo = findStairModelInfo(typeId);
-    if (glbModelInfo && glbModelCache.has(glbModelInfo.modelUrl)) {
-        applyGlbModelToGroup(group, glbModelCache.get(glbModelInfo.modelUrl), glbModelInfo, opacity);
+    const glbModelInfo = findFurnitureModelInfo(typeId);
+    const hasRuntimeParts = typeId.startsWith('lamp_') || typeId.startsWith('frame_');
+    if (glbModelInfo && glbModelCache.has(glbModelInfo.modelUrl) && !hasRuntimeParts) {
+        applyGlbModelToGroup(group, glbModelCache.get(glbModelInfo.modelUrl), glbModelInfo, opacity, color);
         return group;
     }
     switch(typeId) {
@@ -449,88 +587,65 @@ const create3DFurniture = (typeId, color, opacity = 1) => {
         case 'sofa_1': group.add(createBox(5.5, 1, 2.8, 0, 0, 0, c, opacity)); group.add(createBox(5.5, 2.5, 0.8, 0, 0.8, -1, darkC, opacity)); group.add(createBox(0.8, 1.5, 2.8, -2.35, 0.3, 0, darkC, opacity)); group.add(createBox(0.8, 1.5, 2.8, 2.35, 0.3, 0, darkC, opacity)); break;
         case 'sofa_2': group.add(createBox(3.5, 1, 3.5, 0, 0, 0, c, opacity)); group.add(createBox(3.5, 2.5, 0.8, 0, 0.8, -1.35, darkC, opacity)); group.add(createBox(0.8, 1.8, 3.5, -1.35, 0.4, 0, darkC, opacity)); group.add(createBox(0.8, 1.8, 3.5, 1.35, 0.4, 0, darkC, opacity)); break;
         case 'sofa_3': group.add(createBox(7, 1, 3, 0, 0, -2, c, opacity)); group.add(createBox(3, 1, 4, 2, 0, 1.5, c, opacity)); group.add(createBox(7, 2, 0.6, 0, 0.5, -3.2, darkC, opacity)); group.add(createBox(0.6, 2, 4, 3.2, 0.5, 1.5, darkC, opacity)); group.add(createBox(0.6, 2, 3, -3.2, 0.5, -2, darkC, opacity)); break;
-        case 'desk_1': group.add(createBox(5.5, 0.4, 3.5, 0, 3, 0, c, opacity)); group.add(createBox(1.5, 3, 3.2, -1.8, 0, 0, darkC, opacity)); group.add(createBox(0.3, 3, 0.3, 2.4, 0, 1.4, darkC, opacity)); group.add(createBox(0.3, 3, 0.3, 2.4, 0, -1.4, darkC, opacity)); break;
-        case 'desk_2': group.add(createBox(8.5, 0.4, 3.5, 0, 3, 0, darkC, opacity)); group.add(createBox(0.4, 3, 3.5, -4.05, 0, 0, c, opacity)); group.add(createBox(0.4, 3, 3.5, 4.05, 0, 0, c, opacity)); group.add(createBox(8.5, 1.5, 0.3, 0, 3.4, -1.6, darkC, opacity)); break;
-        case 'desk_3': for(let i=0; i<8; i++) { const angle = (i/8) * Math.PI * 2; group.add(createBox(2.2, 0.4, 2.2, Math.cos(angle)*1.5, 3, Math.sin(angle)*1.5, c, opacity)); } group.add(createBox(1.5, 3, 1.5, 0, 0, 0, darkC, opacity)); group.add(createBox(3, 0.4, 3, 0, 0, 0, darkC, opacity)); break;
+        case 'desk_1': case 'desk_2': case 'desk_3': break;
         case 'elec_1': group.add(createBox(2.8, 2.5, 2.5, 0, 0, 0, c, opacity)); group.add(createBox(2.4, 2.0, 0.2, 0, 0.25, 1.25, darkC, opacity)); group.add(createBox(2.2, 1.8, 0.1, 0, 0.35, 1.35, '#bae6fd', opacity)); const ant1 = createBox(0.1, 1.5, 0.1, -0.5, 2.2, -0.5, '#94a3b8', opacity); ant1.rotation.z = Math.PI / 8; const ant2 = createBox(0.1, 1.5, 0.1, 0.5, 2.2, -0.5, '#94a3b8', opacity); ant2.rotation.z = -Math.PI / 8; group.add(ant1, ant2); break;
         case 'elec_2': group.add(createBox(5.5, 3.2, 0.2, 0, 0, 0, c, opacity)); group.add(createBox(5.3, 3.0, 0.1, 0, 0.1, 0.1, '#0f172a', opacity)); break;
-        case 'elec_3': group.add(createBox(1.0, 0.1, 1.0, 0, 0, -0.2, darkC, opacity)); group.add(createBox(0.2, 0.8, 0.2, 0, 0.1, -0.2, darkC, opacity)); group.add(createBox(2.2, 1.4, 0.15, 0, 0.9, -0.2, c, opacity)); group.add(createBox(2.0, 1.2, 0.05, 0, 1.0, -0.1, '#bae6fd', opacity)); group.add(createBox(1.8, 0.1, 0.8, 0, 0, 0.6, '#cbd5e1', opacity)); group.add(createBox(0.3, 0.1, 0.4, 1.4, 0, 0.6, c, opacity)); group.add(createBox(0.8, 1.8, 1.8, -1.8, 0, 0, darkC, opacity)); group.scale.set(1.2, 1.2, 1.2); break;
+        case 'elec_3': group.add(createBox(1.0, 0.1, 1.0, 0, 0, -0.2, darkC, opacity)); group.add(createBox(0.2, 0.8, 0.2, 0, 0.1, -0.2, darkC, opacity)); group.add(createBox(2.2, 1.4, 0.15, 0, 0.9, -0.2, c, opacity)); group.add(createBox(2.0, 1.2, 0.05, 0, 1.0, -0.1, '#bae6fd', opacity)); group.add(createBox(1.8, 0.1, 0.8, 0, 0, 0.6, '#cbd5e1', opacity)); group.add(createBox(0.3, 0.1, 0.4, 1.4, 0, 0.6, c, opacity)); group.add(createBox(0.8, 1.8, 1.8, -1.8, 0, 0, darkC, opacity)); group.children.forEach(child => { child.position.multiplyScalar(1.2); child.scale.setScalar(1.2); }); break;
         case 'frame_1': case 'frame_2': case 'frame_3': let fw = 4, fh = 3; if (typeId === 'frame_2') { fw = 3; fh = 4; } if (typeId === 'frame_3') { fw = 3; fh = 3; } group.add(createPictureFrame(fw, fh, 0.3, typeId, c, opacity)); break;
         case 'win_1': case 'win_2': case 'win_3': const wInfo = BASE_WINDOWS.find(w => w.id === typeId); let ww = wInfo.gridSize[0] * CELL_SIZE; let wh = wInfo.gridSize[1] * CELL_SIZE; const wt = 0.25; const wd = WALL_THICKNESS + 0.1; const makeFrame = (w, h, d, x, y, z) => { const m = new THREE.Mesh(getCachedGeometry(w,h,d), getCachedMaterial(c, opacity)); m.position.set(x, y, z); return m; }; group.add(makeFrame(ww, wt, wd, 0, wh/2 - wt/2, 0)); group.add(makeFrame(ww, wt, wd, 0, -wh/2 + wt/2, 0)); group.add(makeFrame(wt, wh - wt*2, wd, -ww/2 + wt/2, 0, 0)); group.add(makeFrame(wt, wh - wt*2, wd, ww/2 - wt/2, 0, 0)); if (typeId === 'win_1') { group.add(makeFrame(wt, wh - wt*2, wd/2, 0, 0, 0)); } else if (typeId === 'win_2') { group.add(makeFrame(wt, wh - wt*2, wd/2, -ww/6, 0, 0)); group.add(makeFrame(wt, wh - wt*2, wd/2, ww/6, 0, 0)); } else if (typeId === 'win_3') { group.add(makeFrame(ww - wt*2, wt, wd/2, 0, 0, 0)); group.add(makeFrame(wt, wh - wt*2, wd/2, 0, 0, 0)); } const glass = new THREE.Mesh(new THREE.BoxGeometry(ww - wt*2, wh - wt*2, 0.05), new THREE.MeshPhysicalMaterial({ color: '#ffffff', transparent: true, opacity: opacity < 1 ? opacity : 0.15, roughness: 0.05, metalness: 0.3 })); group.add(glass); break;
-        case 'plant_1': group.add(createBox(2, 1.5, 2, 0, 0, 0, '#e2e8f0', opacity)); group.add(createBox(2.8, 2.8, 2.8, 0, 1.5, 0, c, opacity)); break;
-        case 'plant_2': group.add(createBox(1.5, 1.2, 1.5, 0, 0, 0, '#d6d3d1', opacity)); group.add(createBox(0.6, 4, 0.6, 0, 1.2, 0, c, opacity)); break;
-        case 'plant_3': group.add(createBox(3.5, 0.8, 3.5, 0, 0, 0, '#e5e5e5', opacity)); group.add(createBox(3, 3, 3, 0, 0.8, 0, c, opacity)); break;
+        case 'chair_1': case 'chair_2': case 'chair_3':
+        case 'door_1': case 'door_2': case 'door_3':
+        case 'plant_1': case 'plant_2': case 'plant_3': break;
         case 'lamp_1': group.add(createBox(1.2, 0.2, 1.2, 0, 0, 0, '#94a3b8', opacity)); group.add(createBox(0.15, 4.5, 0.15, 0, 0, 0, '#94a3b8', opacity)); const shade1 = createBox(1.8, 1.5, 1.8, 0, 4.5, 0, c, opacity); shade1.name = 'furnitureBulb'; shade1.material = shade1.material.clone(); shade1.material.emissive = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.3); shade1.material.emissiveIntensity = 0; group.add(shade1); const pLight1 = new THREE.PointLight(new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.5), 0, 8); pLight1.position.set(0, 4.5, 0); pLight1.name = 'furnitureLight'; pLight1.userData = { intensity: 0.8 }; group.add(pLight1); const glow1 = createCrossGlow(4, 4, c); glow1.position.set(0, 4.5, 0); group.add(glow1); break;
         case 'lamp_2': group.add(createBox(1.0, 0.2, 1.0, 0, 0, 0, '#94a3b8', opacity)); group.add(createBox(0.15, 1.5, 0.15, 0, 0, 0, '#94a3b8', opacity)); const shade2 = createBox(1.4, 1.0, 1.4, 0, 1.5, 0, c, opacity); shade2.name = 'furnitureBulb'; shade2.material = shade2.material.clone(); shade2.material.emissive = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.3); shade2.material.emissiveIntensity = 0; group.add(shade2); const pLight2 = new THREE.PointLight(new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.5), 0, 6); pLight2.position.set(0, 1.5, 0); pLight2.name = 'furnitureLight'; pLight2.userData = { intensity: 0.6 }; group.add(pLight2); const glow2 = createCrossGlow(2.5, 2.5, c); glow2.position.set(0, 1.5, 0); group.add(glow2); break;
         case 'lamp_3': const boxLight = createBox(0.75, 0.75, 0.75, 0, 0, 0, c, opacity); boxLight.name = 'furnitureBulb'; boxLight.material = boxLight.material.clone(); boxLight.material.emissive = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.3); boxLight.material.emissiveIntensity = 0; group.add(boxLight); const pLight3 = new THREE.PointLight(new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.5), 0, 5); pLight3.position.set(0, 0.375, 0); pLight3.name = 'furnitureLight'; pLight3.userData = { intensity: 0.5 }; group.add(pLight3); const glow3 = createCrossGlow(2, 2, c); glow3.position.set(0, 0.375, 0); group.add(glow3); break;
         case 'lamp_4': group.add(createBox(1.0, 1.5, 0.2, 0, 0, 0, darkC, opacity)); group.add(createBox(0.2, 0.2, 0.8, 0, 0.3, 0.5, '#94a3b8', opacity)); const shade4 = createBox(0.8, 0.8, 0.8, 0, 0.3, 0.9, c, opacity); shade4.name = 'furnitureBulb'; shade4.material = shade4.material.clone(); shade4.material.emissive = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.3); shade4.material.emissiveIntensity = 0; group.add(shade4); const pLight4 = new THREE.PointLight(new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.5), 0, 7); pLight4.position.set(0, 0.3, 0.9); pLight4.name = 'furnitureLight'; pLight4.userData = { intensity: 0.7 }; group.add(pLight4); const glow4 = createCrossGlow(3.5, 3.5, c); glow4.position.set(0, 0.3, 0.9); group.add(glow4); break;
-        case 'lamp_5': const panelW = 3.8; const panelD = 0.8; const basePanel = createBox(panelW, 0.02, panelD, 0, 0, 0, c, opacity); basePanel.name = 'furnitureBulb'; basePanel.material = basePanel.material.clone(); basePanel.material.emissive = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.5); basePanel.material.emissiveIntensity = 0; group.add(basePanel); [-1.2, 0, 1.2].forEach(px => { const pLight5 = new THREE.PointLight(new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.5), 0, 5); pLight5.position.set(px, 0.1, 0); pLight5.name = 'furnitureLight'; pLight5.userData = { intensity: 0.4 }; group.add(pLight5); }); const glow5 = new THREE.Mesh(new THREE.PlaneGeometry(6.0, 2.0), new THREE.MeshBasicMaterial({ map: getCachedTexture('glow'), color: c, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0, side: THREE.DoubleSide })); glow5.name = 'furnitureGlowPart'; glow5.position.set(0, 0.03, 0); glow5.rotation.x = -Math.PI / 2; group.add(glow5); break;
+        case 'lamp_5': const panelW = 3.8; const panelD = 0.8; const basePanel = createBox(panelW, 0.035, panelD, 0, 0, 0, c, opacity); basePanel.name = 'furnitureBulb'; basePanel.material = basePanel.material.clone(); basePanel.material.emissive = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.5); basePanel.material.emissiveIntensity = 0; group.add(basePanel); [-1.2, 0, 1.2].forEach(px => { const pLight5 = new THREE.PointLight(new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.5), 0, 5); pLight5.position.set(px, 0.1, 0); pLight5.name = 'furnitureLight'; pLight5.userData = { intensity: 0.4 }; group.add(pLight5); }); const glow5 = new THREE.Mesh(new THREE.PlaneGeometry(6.0, 2.0), new THREE.MeshBasicMaterial({ map: getCachedTexture('glow'), color: c, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0, side: THREE.DoubleSide })); glow5.name = 'furnitureGlowPart'; glow5.position.set(0, 0.045, 0); glow5.rotation.x = -Math.PI / 2; group.add(glow5); break;
         case 'stair_1': {
-            const bodyColor = new THREE.Color(c).lerp(new THREE.Color('#f8fafc'), 0.18).getStyle();
-            const treadColor = new THREE.Color(c).multiplyScalar(0.72).getStyle();
-            const drawerColor = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.42).getStyle();
-            const handleColor = '#64748b';
-            const landingW = 4.6;
-            const landingD = 1.25;
-            const stepCount = 10;
-            group.add(createBox(landingW, 0.18, landingD, 0, 0, 3.65, treadColor, opacity));
-            group.add(createBox(landingW, 0.18, landingD, 0, ROOM_SIZE, -3.65, treadColor, opacity));
-            for (let i = 0; i < stepCount; i++) {
-                const y = 0.42 + i * 1.08;
-                const z = 2.95 - i * 0.66;
-                const h = 0.38 + i * 0.74;
-                group.add(createBox(4.25, h, 0.64, 0, 0, z, bodyColor, opacity));
-                group.add(createBox(4.35, 0.18, 0.78, 0, y, z, treadColor, opacity));
-                if (i < stepCount - 1) {
-                    const panelH = Math.min(0.68, h - 0.18);
-                    const panelY = Math.max(0.2, h * 0.42);
-                    group.add(createBox(0.08, panelH, 0.42, 2.18, panelY, z, drawerColor, opacity));
-                    group.add(createBox(0.1, 0.08, 0.22, 2.24, panelY + panelH * 0.45, z, handleColor, opacity));
-                }
+            for (const x of [-0.9, 0.9]) {
+                group.add(createBox(0.22, ROOM_SIZE, 0.24, x, -ROOM_SIZE / 2, 0.32, c, opacity));
+                for (const y of [-4.8, 0, 4.8]) group.add(createBox(0.22, 0.22, 0.44, x, y - 0.11, 0, darkC, opacity));
             }
-            group.add(createBox(0.16, 10.8, 6.2, -2.28, 0, -0.02, treadColor, opacity));
+            for (let rung = 0; rung < 11; rung++) {
+                group.add(createBox(1.8, 0.15, 0.26, 0, -5.425 + rung * 1.05, 0.42, c, opacity));
+            }
             break;
         }
         case 'stair_2': {
             const slabColor = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.22).getStyle();
-            const bracketColor = '#94a3b8';
-            const landingW = 4.4;
-            const landingD = 1.2;
-            group.add(createBox(landingW, 0.18, landingD, 0, 0, 3.65, slabColor, opacity));
-            group.add(createBox(landingW, 0.18, landingD, 0, ROOM_SIZE, -3.65, slabColor, opacity));
+            const landingDepth = 2.25;
+            const front = ROOM_SIZE / 2;
+            const depth = (ROOM_SIZE - landingDepth + WALL_THICKNESS) / 11;
+            group.add(createBox(2.42, 0.2, landingDepth, 0, -0.02, front - landingDepth / 2, slabColor, opacity));
             for (let i = 0; i < 11; i++) {
-                const y = 0.45 + i * 0.98;
-                const z = 3.0 - i * 0.62;
-                group.add(createBox(4.05, 0.2, 0.68, 0, y, z, slabColor, opacity));
-                group.add(createBox(0.2, 0.3, 0.62, -2.05, y - 0.04, z, bracketColor, opacity));
-                group.add(createBox(0.2, 0.3, 0.62, 2.05, y - 0.04, z, bracketColor, opacity));
+                const top = ((i + 1) * ROOM_SIZE) / 11;
+                const z = front - landingDepth - (i + 0.5) * depth;
+                group.add(createBox(2.3, 0.2, depth, 0, top - 0.2, z, slabColor, opacity));
+                // Recess the brackets below the tread tops and inside the wall plane.
+                for (const x of [-1.13, 1.13]) group.add(createBox(0.16, 0.3, depth * 0.91, x, top - 0.4, z, '#94a3b8', opacity));
             }
             break;
         }
         case 'stair_3': {
             const shelfColor = new THREE.Color(c).lerp(new THREE.Color('#ffffff'), 0.34).getStyle();
             const trimColor = new THREE.Color(c).multiplyScalar(0.65).getStyle();
-            const landingW = 4.6;
-            const landingD = 1.25;
-            group.add(createBox(landingW, 0.18, landingD, 0, 0, 3.6, shelfColor, opacity));
-            group.add(createBox(landingW, 0.18, landingD, 0, ROOM_SIZE, -3.6, shelfColor, opacity));
+            group.add(createBox(4.6, 0.18, 1.25, 0, 0, 4.875, shelfColor, opacity));
+            group.add(createBox(4.6, 0.18, 1.25, 0, ROOM_SIZE - 0.18, -5.875, shelfColor, opacity));
+            let front = 4.25;
             for (let i = 0; i < 10; i++) {
-                const y = 0.4 + i * 1.02;
-                const z = 2.85 - i * 0.64;
-                const width = i % 2 === 0 ? 4.2 : 3.25;
-                group.add(createBox(width, 0.22, 0.72, 0, y, z, shelfColor, opacity));
+                const depth = i < 5 ? 1.12 : 0.78;
+                const top = i < 5 ? (i + 1) * 0.88 : 4.4 + (i - 4) * 1.52;
+                group.add(createBox(i % 2 === 0 ? 4.2 : 3.25, 0.22, depth, 0, top - 0.22, front - depth / 2, shelfColor, opacity));
                 if (i < 8) {
-                    group.add(createBox(0.9, 0.56, 0.1, -1.35, Math.max(0, y - 0.58), z + 0.1, trimColor, opacity));
-                    group.add(createBox(0.9, 0.56, 0.1, 1.35, Math.max(0, y - 0.58), z + 0.1, trimColor, opacity));
+                    for (const x of [-1.35, 1.35]) group.add(createBox(0.9, 0.56, 0.1, x, top - 0.76, front - 0.12, trimColor, opacity));
                 }
+                front -= depth;
             }
-            group.add(createBox(0.16, 10.4, 5.7, -2.28, 0, -0.05, trimColor, opacity));
-            group.add(createBox(0.16, 10.4, 5.7, 2.28, 0, -0.05, trimColor, opacity));
             break;
         }
         default: group.add(createBox(1, 1, 1, 0, 0, 0, c, opacity)); break;
     }
-    if (glbModelInfo) attachGlbModelWhenReady(group, glbModelInfo, opacity);
+    if (glbModelInfo) attachGlbModelWhenReady(group, glbModelInfo, opacity, color);
     return group;
 };
 
@@ -632,10 +747,14 @@ const FurniturePreviewItem = ({ item, isActive }) => {
     if (isActive) return undefined;
 
     let isMounted = true;
-    const frameId = requestAnimationFrame(() => {
+    const frameId = requestAnimationFrame(async () => {
       try {
-        const imageUrl = furnitureThumbnailManager.render(item);
-        if (isMounted) setPreviewSrc(imageUrl);
+        const modelInfo = findFurnitureModelInfo(item.typeId);
+        if (modelInfo && !furniturePreviewImageCache.has(item.typeId)) {
+          await loadGlbModel(modelInfo.modelUrl).catch(() => {});
+        }
+        if (!isMounted) return;
+        setPreviewSrc(furnitureThumbnailManager.render(item));
       } catch (error) {
         console.warn('Furniture preview render failed', error);
       }
@@ -727,8 +846,8 @@ const App = () => {
   const [isCollision, setIsCollision] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [murinChat, setMurinChat] = useState("");
-  const [murinScreenPos, setMurinScreenPos] = useState({ x: 0, y: 0 });
-  const [mascotStatus, setMascotStatus] = useState('idle');
+  const murinBubbleRef = useRef(null);
+  const renderSampleRef = useRef(null);
   const murinChatTimeout = useRef(null);
   const showMurinChat = useCallback((message, duration) => {
     clearTimeout(murinChatTimeout.current);
@@ -779,7 +898,7 @@ const App = () => {
   const categoryScroll = useHorizontalMouseScroll(); const colorScroll = useHorizontalMouseScroll(); const furnitureHorizontalScroll = useHorizontalMouseScroll();
 
   const stateRef = useRef({
-    gameState: 'title', rooms: [], selectedRoomIndex: 0, activeFurniture: null, activeRotation: 0, activeColor: VIVID_PASTELS[0], isCollision: false, targetZoom: 1.2, targetRotation: 0, isEditMode: false, currentRotation: 0, cameraFocusPoint: new THREE.Vector3(0, 0, 0), murinOffset: new THREE.Vector2(0, 0), targetMurinOffset: new THREE.Vector2(0, 0), murinSpin: 0, isDraggingView: false, lastInputX: 0, keysPressed: {}, relocatingData: null, confirmPlacement: null, cancelPlacement: null, deleteFurniture: null, showNotification: null, mascotStatus: 'idle', murinChat: "", isNight: false, transitionInit: false, spawnStartTime: null, triggerSpawn: null, isMurinSpawned: false 
+    gameState: 'title', rooms: [], selectedRoomIndex: 0, activeFurniture: null, activeRotation: 0, activeColor: VIVID_PASTELS[0], isCollision: false, targetZoom: 1.2, targetRotation: 0, isEditMode: false, currentRotation: 0, cameraFocusPoint: new THREE.Vector3(0, 0, 0), murinOffset: new THREE.Vector2(0, 0), targetMurinOffset: new THREE.Vector2(0, 0), murinJumpStartedAt: null, murinJumpCelebration: false, isDraggingView: false, lastInputX: 0, keysPressed: {}, relocatingData: null, confirmPlacement: null, cancelPlacement: null, deleteFurniture: null, showNotification: null, isNight: false, transitionInit: false, spawnStartTime: null, triggerSpawn: null, isMurinSpawned: false 
   });
 
   useEffect(() => { globalPreviewManager.activeFurnitureId = activeFurniture; }, [activeFurniture]);
@@ -1192,7 +1311,7 @@ const App = () => {
 
   const [isFontReady, setIsFontReady] = useState(false);
   useEffect(() => { document.fonts.ready.then(() => { setTimeout(() => setIsFontReady(true), 100); }); }, []);
-  useEffect(() => { const generatedStars = Array.from({length: 40}).map((_, i) => ({ id: i, x: `${Math.random() * 100}%`, y: `${Math.random() * 100}%`, size: Math.random() * 2 + 1, delay: `${Math.random() * 4}s`, isShooting: i < 15, shootDelay: `${Math.random() * 10}s`, shootDuration: `${Math.random() * 4 + 2}s`, shootX: `${Math.random() * 150}%`, shootScale: Math.random() * 0.8 + 0.3, blinkDuration: `${Math.random() * 1.5 + 0.8}s` })); setStars(generatedStars); }, []);
+  useEffect(() => { const generatedStars = Array.from({length: 28}).map((_, i) => ({ id: i, x: `${Math.random() * 100}%`, y: `${Math.random() * 100}%`, size: Math.random() * 2 + 1, delay: `${Math.random() * 4}s`, isShooting: i < 3, shootDelay: `${Math.random() * 10}s`, shootDuration: `${Math.random() * 4 + 2}s`, shootX: `${Math.random() * 95 + 25}%`, shootScale: Math.random() * 0.8 + 0.3, blinkDuration: `${Math.random() * 1.5 + 0.8}s` })); setStars(generatedStars); }, []);
 
   const spawnParticles = useCallback((x, y) => { const newParticles = Array.from({length: 5}).map((_, i) => ({ id: Date.now() + i, x: x + (Math.random() - 0.5) * 60, y: y + (Math.random() - 0.5) * 60, size: Math.random() * 0.5 + 0.6, delay: Math.random() * 0.2 })); setParticles(prev => [...prev, ...newParticles]); setTimeout(() => { setParticles(prev => prev.filter(p => !newParticles.find(np => np.id === p.id))); }, 1200); }, []);
   const triggerSpawn = useCallback(() => { spawnParticles(window.innerWidth / 2, window.innerHeight / 2 - 20); showMurinChat("짠! 내가 왔어요! ✨", 3000); }, [spawnParticles, showMurinChat]);
@@ -1250,7 +1369,7 @@ const App = () => {
       if (activeFurniture) {
           setIsColorPickerOpen(false); let isAcc = false; let isWall = false; let isWin = false; let isLamp = false; let isFloorLight = false; let isStair = false;
           FURNITURE_CATEGORIES.forEach(c => c.items.forEach(i => { if(i.id === activeFurniture) { isAcc = i.isAccessory; isWall = i.isWallMount; isWin = i.isWindow; isFloorLight = i.isFloorLight; isStair = i.isStair; if (c.id === 'lamp') isLamp = true; } }));
-          if (isFloorLight) { setMurinChat("바닥 조명이네요! 이 위에 가구를 올려보세요! 🌟"); setMascotStatus('jump'); setTimeout(() => { setMurinChat(""); setMascotStatus('idle'); }, 4000); } else if (isWin) { setMurinChat("초대형 창문이에요! 바깥 풍경이 시원하게 보일 거예요! 🖼️"); setMascotStatus('jump'); setTimeout(() => { setMurinChat(""); setMascotStatus('idle'); }, 4000); } else if (isLamp) { setMurinChat("밤이 되면 스스로 예쁜 불빛이 나요! 💡"); setMascotStatus('jump'); setTimeout(() => { setMurinChat(""); setMascotStatus('idle'); }, 4000); } else if (isStair) { setMurinChat('\uACC4\uB2E8\uC740 \uBCBD\uBA74\uC5D0 \uC606\uBA74\uC774 \uB531 \uBD99\uAC8C \uC790\uB3D9\uC73C\uB85C \uB9DE\uCDB0\uC838\uC694!'); setMascotStatus('jump'); setTimeout(() => { setMurinChat(""); setMascotStatus('idle'); }, 4000); } else if (isAcc) { setMurinChat("책상이나 서랍장 위에도 올릴 수 있어요! 💻"); setMascotStatus('jump'); setTimeout(() => { setMurinChat(""); setMascotStatus('idle'); }, 4000); } else if (isWall) { setMurinChat("벽걸이 전용! 벽면에 붙여보세요! 📺"); setMascotStatus('jump'); setTimeout(() => { setMurinChat(""); setMascotStatus('idle'); }, 4000); }
+          if (isFloorLight) { setMurinChat("바닥 조명이네요! 이 위에 가구를 올려보세요! 🌟"); setTimeout(() => setMurinChat(""), 4000); } else if (isWin) { setMurinChat("초대형 창문이에요! 바깥 풍경이 시원하게 보일 거예요! 🖼️"); setTimeout(() => setMurinChat(""), 4000); } else if (isLamp) { setMurinChat("밤이 되면 스스로 예쁜 불빛이 나요! 💡"); setTimeout(() => setMurinChat(""), 4000); } else if (isStair && !isWall) { setMurinChat('\uACC4\uB2E8\uC740 \uBCBD\uBA74\uC5D0 \uC606\uBA74\uC774 \uB531 \uBD99\uAC8C \uC790\uB3D9\uC73C\uB85C \uB9DE\uCDB0\uC838\uC694!'); setTimeout(() => setMurinChat(""), 4000); } else if (isAcc) { setMurinChat("책상이나 서랍장 위에도 올릴 수 있어요! 💻"); setTimeout(() => setMurinChat(""), 4000); } else if (isWall) { setMurinChat("벽걸이 전용! 벽면에 붙여보세요! 📺"); setTimeout(() => setMurinChat(""), 4000); }
       }
   }, [activeFurniture]);
 
@@ -1277,7 +1396,6 @@ const App = () => {
   }, [showNotification]);
 
   useEffect(() => { stateRef.current.rooms = rooms; stateRef.current.selectedRoomIndex = selectedRoomIndex; stateRef.current.activeFurniture = activeFurniture; stateRef.current.isEditMode = isEditMode; stateRef.current.relocatingData = relocatingData; stateRef.current.previewPos = previewPos; stateRef.current.activeColor = activeColor; stateRef.current.confirmPlacement = confirmPlacement; stateRef.current.cancelPlacement = cancelPlacement; stateRef.current.deleteFurniture = deleteFurniture; stateRef.current.showNotification = showNotification; }, [rooms, selectedRoomIndex, activeFurniture, activeColor, isEditMode, relocatingData, previewPos, confirmPlacement, cancelPlacement, deleteFurniture, showNotification]);
-  useEffect(() => { stateRef.current.mascotStatus = mascotStatus; stateRef.current.murinChat = murinChat; }, [mascotStatus, murinChat]);
 
   const refs = useRef({ scene: null, camera: null, renderer: null, houseGroup: null, murin: null, murinParts: null, shadow: null, roomMeshes: [], plusButtons: [], furniturePreview: null, idleTexture: null, jumpTexture: null, raycaster: new THREE.Raycaster(), mouse: new THREE.Vector2(), ambientLight: null, dirLight: null, previewRoomGroup: null, lastPreviewPos: null, lastPreviewRot: null });
 
@@ -1289,14 +1407,39 @@ const App = () => {
     if (furnitureInfo.isWallMount) {
         if (posY < WALL_THICKNESS || posY > ROOM_SIZE - 1) return true;
         const room = stateRef.current.rooms[roomIdx]; if(!room) return false;
-        return room.furniture.some((f, idx) => { if (stateRef.current.relocatingData && stateRef.current.relocatingData.index === idx) return false; let oInfo = null; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(it => {if(it.id === f.id) oInfo = it;})); if (!oInfo || !oInfo.isWallMount) return false; const dist = Math.hypot(f.pos[0] - posX, f.pos[1] - posY, f.pos[2] - posZ); return dist < 3.5; });
+        return room.furniture.some((savedFurniture, idx) => {
+            if (stateRef.current.relocatingData?.index === idx) return false;
+            const other = getPlacedFurniturePose(savedFurniture);
+            const otherInfo = FURNITURE_CATEGORIES.flatMap(category => category.items).find(item => item.id === other.id);
+            if (!otherInfo?.isWallMount) return false;
+            if (furnitureInfo.isDoor || otherInfo.isDoor) {
+                const left = isLeftWall(rotation);
+                if (left !== isLeftWall(other.rotation)) return false;
+                const axis = left ? 2 : 0;
+                const widthAxis = left ? 1 : 0;
+                const dimensions = info => info.isDoor ? [DOOR_WIDTH, DOOR_HEIGHT] : info.id === 'stair_1' ? [2, ROOM_SIZE] : [info.gridSize[widthAxis] * CELL_SIZE, info.gridSize[1] * CELL_SIZE];
+                const [width, height] = dimensions(furnitureInfo);
+                const [otherWidth, otherHeight] = dimensions(otherInfo);
+                return Math.abs(other.pos[axis] - (left ? posZ : posX)) < (width + otherWidth) / 2
+                    && Math.abs(other.pos[1] - posY) < (height + otherHeight) / 2;
+            }
+            if (id === 'stair_1' || other.id === 'stair_1') {
+                const isLeft = Math.abs(Math.sin(rotation)) > 0.5;
+                if (isLeft !== (Math.abs(Math.sin(other.rotation || 0)) > 0.5)) return false;
+                const axis = isLeft ? 2 : 0;
+                const widthAxis = isLeft ? 1 : 0;
+                const halfWidth = (furnitureInfo.gridSize[widthAxis] + otherInfo.gridSize[widthAxis]) * CELL_SIZE / 2;
+                return Math.abs(other.pos[axis] - (isLeft ? posZ : posX)) < halfWidth;
+            }
+            return Math.hypot(other.pos[0] - posX, other.pos[1] - posY, other.pos[2] - posZ) < 3.5;
+        });
     }
     let [gw, gd] = furnitureInfo.gridSize; if (Math.abs(Math.sin(rotation)) > 0.5) [gw, gd] = [gd, gw];
     const w = gw * CELL_SIZE; const d = gd * CELL_SIZE; const limit = ROOM_SIZE / 2;
     if (Math.abs(posX) + w/2 > limit + 0.01 || Math.abs(posZ) + d/2 > limit + 0.01) return true;
     const room = stateRef.current.rooms[roomIdx]; if(!room) return false;
     const curBox = new THREE.Box2(new THREE.Vector2(posX - w/2 + 0.05, posZ - d/2 + 0.05), new THREE.Vector2(posX + w/2 - 0.05, posZ + d/2 - 0.05));
-    return room.furniture.some((f, idx) => { if (stateRef.current.relocatingData && stateRef.current.relocatingData.index === idx) return false; const otherY = f.pos[1] !== undefined ? f.pos[1] : WALL_THICKNESS/2; if (Math.abs(otherY - posY) > 1.0) return false; let oInfo = null; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(it => {if(it.id === f.id) oInfo = it;})); if(!oInfo) return false; if (furnitureInfo.isWallMount || oInfo.isWallMount || furnitureInfo.isFloorLight || oInfo.isFloorLight) return false; let [ogw, ogd] = oInfo.gridSize; if (Math.abs(Math.sin(f.rotation || 0)) > 0.5) [ogw, ogd] = [ogd, ogw]; const otherBox = new THREE.Box2(new THREE.Vector2(f.pos[0] - (ogw*CELL_SIZE)/2 + 0.05, f.pos[2] - (ogd*CELL_SIZE)/2 + 0.05), new THREE.Vector2(f.pos[0] + (ogw*CELL_SIZE)/2 - 0.05, f.pos[2] + (ogd*CELL_SIZE)/2 - 0.05)); return curBox.intersectsBox(otherBox); });
+    return room.furniture.some((savedFurniture, idx) => { if (stateRef.current.relocatingData && stateRef.current.relocatingData.index === idx) return false; const f = getPlacedFurniturePose(savedFurniture); const otherY = f.pos[1] !== undefined ? f.pos[1] : WALL_THICKNESS/2; if (Math.abs(otherY - posY) > 1.0) return false; let oInfo = null; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(it => {if(it.id === f.id) oInfo = it;})); if(!oInfo) return false; if (furnitureInfo.isWallMount || oInfo.isWallMount || furnitureInfo.isFloorLight || oInfo.isFloorLight) return false; let [ogw, ogd] = oInfo.gridSize; if (Math.abs(Math.sin(f.rotation || 0)) > 0.5) [ogw, ogd] = [ogd, ogw]; const otherBox = new THREE.Box2(new THREE.Vector2(f.pos[0] - (ogw*CELL_SIZE)/2 + 0.05, f.pos[2] - (ogd*CELL_SIZE)/2 + 0.05), new THREE.Vector2(f.pos[0] + (ogw*CELL_SIZE)/2 - 0.05, f.pos[2] + (ogd*CELL_SIZE)/2 - 0.05)); return curBox.intersectsBox(otherBox); });
   };
 
   const createWallWithHoles = (widthStart, widthEnd, height, thickness, holes, color, opacity = 1, isPreview = false) => {
@@ -1309,7 +1452,22 @@ const App = () => {
   const createRoomMesh = (index, roomData, isPreview = false) => {
     const group = new THREE.Group(); const floorMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(roomData.color), roughness: 0.95, metalness: 0.0, transparent: isPreview, opacity: isPreview ? 0.3 : 1.0 }); const floor = new THREE.Mesh(new THREE.BoxGeometry(ROOM_SIZE, WALL_THICKNESS, ROOM_SIZE), floorMat); floor.userData = { type: isPreview ? 'preview_floor' : 'room_floor', index }; group.add(floor);
     const leftHoles = []; const backHoles = [];
-    if (!isPreview) { roomData.furniture.forEach(f => { let info = null; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(i => { if(i.id === f.id) info = i; })); if (info && info.isWindow) { const fw = info.gridSize[0] * CELL_SIZE; const fh = info.gridSize[1] * CELL_SIZE; if (f.pos[0] <= -ROOM_SIZE/2 + 1) leftHoles.push({ x: f.pos[2], y: f.pos[1], w: fw, h: fh }); else if (f.pos[2] <= -ROOM_SIZE/2 + 1) backHoles.push({ x: f.pos[0], y: f.pos[1], w: fw, h: fh }); } }); }
+    if (!isPreview) {
+      roomData.furniture.forEach((furniture, doorIndex) => {
+        if (DOOR_IDS.has(furniture.id)) {
+          if (!getDoorDestination(rooms, index, doorIndex)) return;
+          const holes = isLeftWall(furniture.rotation) ? leftHoles : backHoles;
+          const h = DOOR_HEIGHT * 0.94;
+          holes.push({ x: doorAlongWall(furniture), y: FLOOR_SURFACE_Y + h / 2, w: DOOR_WIDTH * 0.78, h });
+          return;
+        }
+        const window = BASE_WINDOWS.find(item => item.id === furniture.id);
+        if (!window) return;
+        const [w, h] = window.gridSize.map(size => size * CELL_SIZE);
+        if (furniture.pos[0] <= -ROOM_SIZE / 2 + 1) leftHoles.push({ x: furniture.pos[2], y: furniture.pos[1], w, h });
+        else if (furniture.pos[2] <= -ROOM_SIZE / 2 + 1) backHoles.push({ x: furniture.pos[0], y: furniture.pos[1], w, h });
+      });
+    }
     const mappedLeftHoles = leftHoles.map(h => ({ x: -h.x, y: h.y + WALL_THICKNESS/2, w: h.w, h: h.h })); const mappedBackHoles = backHoles.map(h => ({ x: h.x, y: h.y + WALL_THICKNESS/2, w: h.w, h: h.h }));
     const wallL = createWallWithHoles(-ROOM_SIZE/2, ROOM_SIZE/2, ROOM_SIZE, WALL_THICKNESS, mappedLeftHoles, roomData.color, 1, isPreview); wallL.rotation.y = Math.PI / 2; wallL.position.set(-ROOM_SIZE/2 - WALL_THICKNESS, -WALL_THICKNESS/2, 0); wallL.userData = { type: isPreview ? 'preview_wall' : 'room_wall_L', index }; group.add(wallL);
     const wallB = createWallWithHoles(-ROOM_SIZE/2 - WALL_THICKNESS, ROOM_SIZE/2, ROOM_SIZE, WALL_THICKNESS, mappedBackHoles, roomData.color, 1, isPreview); wallB.position.set(0, -WALL_THICKNESS/2, -ROOM_SIZE/2 - WALL_THICKNESS); wallB.userData = { type: isPreview ? 'preview_wall' : 'room_wall_B', index }; group.add(wallB);
@@ -1330,9 +1488,161 @@ const App = () => {
     const scene = new THREE.Scene(); refs.current.scene = scene;
     const width = container.clientWidth, height = container.clientHeight, aspect = width / height, d = 60;
     const camera = new THREE.OrthographicCamera(-d * aspect, d * aspect, d, -d, 0.1, 10000); camera.rotation.order = 'YXZ'; camera.rotation.x = -ISO_ANGLE; refs.current.camera = camera;
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); renderer.setSize(width, height); renderer.setPixelRatio(window.devicePixelRatio); renderer.autoClear = false;
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5)); renderer.setSize(width, height); renderer.autoClear = false;
     scene.background = null; container.appendChild(renderer.domElement); refs.current.renderer = renderer;
     const house = new THREE.Group(); scene.add(house); refs.current.houseGroup = house;
+    const projectedMurin = new THREE.Vector3();
+    let viewportWidth = width;
+    let viewportHeight = height;
+    const lampPool = Array.from({ length: 4 }, () => {
+      const light = new THREE.PointLight(0xffffff, 0);
+      light.visible = false;
+      house.add(light);
+      return light;
+    });
+    let lightRevision = -1;
+    let lightRoomIndex = -1;
+    let lampBulbs = [];
+    let lampGlows = [];
+    let lightMix = -1;
+
+    const updateHouseLighting = (game) => {
+      const revision = refs.current.houseRevision ?? 0;
+      const refresh = lightRevision !== revision || lightRoomIndex !== game.selectedRoomIndex;
+      if (refresh) {
+        lightRevision = revision;
+        lightRoomIndex = game.selectedRoomIndex;
+        const roomPos = game.rooms[lightRoomIndex]?.pos ?? [0, 0, 0];
+        const focus = new THREE.Vector3(roomPos[0], roomPos[1] + 2, roomPos[2]);
+        const candidates = [];
+        lampBulbs = [];
+        lampGlows = [];
+        house.updateWorldMatrix(true, true);
+        const inverseHouse = house.matrixWorld.clone().invert();
+        house.traverse(child => {
+          if (child.name === 'furnitureLight') {
+            child.visible = false;
+            const position = new THREE.Vector3().setFromMatrixPosition(child.matrixWorld).applyMatrix4(inverseHouse);
+            candidates.push({ light: child, position, distance: position.distanceToSquared(focus) });
+          } else if (child.name === 'furnitureBulb' && child.material) {
+            lampBulbs.push(child.material);
+          } else if (child.name === 'furnitureGlowPart' && child.material) {
+            lampGlows.push(child);
+          }
+        });
+        candidates.sort((a, b) => a.distance - b.distance);
+        lampPool.forEach((light, index) => {
+          const source = candidates[index];
+          light.userData.maxIntensity = source?.light.userData.intensity ?? 0;
+          if (!source) return;
+          light.position.copy(source.position);
+          light.color.copy(source.light.color);
+          light.distance = source.light.distance;
+          light.decay = source.light.decay;
+        });
+      }
+
+      const target = Number(game.isNight);
+      if (!refresh && lightMix === target) return;
+      lightMix = lightMix < 0 || Math.abs(lightMix - target) < 0.002 ? target : THREE.MathUtils.lerp(lightMix, target, 0.05);
+      for (const material of lampBulbs) material.emissiveIntensity = 0.6 * lightMix;
+      for (const glow of lampGlows) {
+        glow.visible = lightMix > 0;
+        glow.material.opacity = 0.35 * lightMix;
+      }
+      for (const light of lampPool) {
+        light.intensity = light.userData.maxIntensity * lightMix;
+        light.visible = light.intensity > 0;
+      }
+    };
+    const supportRay = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0), 0, ROOM_SIZE + 1);
+    const clearanceRay = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, 1, 0), 0, MURIN_UNDER_DESK_CLEARANCE + 0.05);
+    const supportNormal = new THREE.Vector3();
+    const supportHits = [];
+    const clearanceHits = [];
+    let murinSupportY = FLOOR_SURFACE_Y;
+    let murinSupportRoom = -1;
+    let murinDisplayY = FLOOR_SURFACE_Y;
+    let murinClimb = null;
+    const supportSample = { roomIndex: -1, revision: -1, x: 0, z: 0, onGround: true, height: FLOOR_SURFACE_Y, stair: false };
+    let doorTransit = null;
+
+    const doorHinge = ({ roomIndex, doorIndex }) => refs.current.roomMeshes[roomIndex]?.children
+      .find(child => child.userData.meshUserData?.furnitureIndex === doorIndex)?.getObjectByName('doorHinge');
+
+    const swingDoors = (transit, amount) => {
+      for (const endpoint of [transit.source, transit.destination]) {
+        const hinge = doorHinge(endpoint);
+        if (hinge) hinge.rotation.y = -amount * Math.PI * 0.48;
+      }
+    };
+
+    const stopDoorTransit = () => {
+      if (!doorTransit) return;
+      swingDoors(doorTransit, 0);
+      doorTransit = null;
+      stateRef.current.isMovingThroughDoor = false;
+    };
+
+    const updateDoorTransit = (game, now) => {
+      if (!doorTransit) return;
+      const elapsed = now - doorTransit.startedAt;
+      const open = THREE.MathUtils.smoothstep(elapsed, 0, DOOR_OPEN_MS);
+      const close = THREE.MathUtils.smoothstep(elapsed, DOOR_OPEN_MS + DOOR_HOLD_MS, DOOR_OPEN_MS + DOOR_HOLD_MS + DOOR_CLOSE_MS);
+      swingDoors(doorTransit, open * (1 - close));
+      if (!doorTransit.arrived && elapsed >= DOOR_OPEN_MS) {
+        const { door, roomIndex } = doorTransit.destination;
+        const along = THREE.MathUtils.clamp(doorAlongWall(door), -WALK_LIMIT, WALK_LIMIT);
+        const depth = -WALK_LIMIT + 0.85;
+        game.murinOffset.set(isLeftWall(door.rotation) ? depth : along, isLeftWall(door.rotation) ? along : depth);
+        game.targetMurinOffset.copy(game.murinOffset);
+        game.selectedRoomIndex = roomIndex;
+        setSelectedRoomIndex(roomIndex);
+        doorTransit.arrived = true;
+      }
+      if (elapsed >= DOOR_OPEN_MS + DOOR_HOLD_MS + DOOR_CLOSE_MS) stopDoorTransit();
+    };
+
+    const findMurinSupport = (room, roomIndex, x, z) => {
+      const revision = refs.current.houseRevision ?? 0;
+      const onGround = roomIndex !== murinSupportRoom || murinSupportY <= FLOOR_SURFACE_Y + 0.75;
+      if (supportSample.roomIndex === roomIndex && supportSample.revision === revision
+          && onGround === supportSample.onGround
+          && Math.abs(supportSample.x - x) < 0.015 && Math.abs(supportSample.z - z) < 0.015) return supportSample;
+      const roomMesh = refs.current.roomMeshes[roomIndex];
+      const furniture = roomMesh?.children.filter(child => child.userData.murinWalkable);
+      let height = FLOOR_SURFACE_Y;
+      let stair = false;
+      if (furniture?.length) {
+        roomMesh.updateWorldMatrix(true, true);
+        for (const [dx, dz] of MURIN_FOOTPRINT) {
+          supportRay.ray.origin.set(x + dx, room.pos[1] + ROOM_SIZE + 1, z + dz).applyMatrix4(house.matrixWorld);
+          supportHits.length = 0;
+          supportRay.intersectObjects(furniture, true, supportHits);
+          for (const hit of supportHits) {
+            if (!hit.face || hit.object.name === 'furnitureGlowPart'
+                || supportNormal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).y <= 0.65) continue;
+            const candidateY = hit.point.y - room.pos[1];
+            if (candidateY <= height) break;
+            const data = hit.object.userData;
+            if (data.murinStair && candidateY > (roomIndex === murinSupportRoom ? murinSupportY : FLOOR_SURFACE_Y) + 1.75) continue;
+            if (onGround && data.murinDesk) {
+              const desk = furniture.find(item => item.userData.meshUserData?.furnitureIndex === data.furnitureIndex);
+              if (desk) {
+                clearanceRay.ray.origin.set(x + dx, room.pos[1] + FLOOR_SURFACE_Y - 0.05, z + dz).applyMatrix4(house.matrixWorld);
+                clearanceHits.length = 0;
+                if (!clearanceRay.intersectObject(desk, true, clearanceHits).length) continue;
+              }
+            }
+            height = candidateY;
+            stair = data.murinStair;
+            break;
+          }
+        }
+      }
+      Object.assign(supportSample, { roomIndex, revision, x, z, onGround, height, stair });
+      return supportSample;
+    };
     const ambientLight = new THREE.AmbientLight(0xffffff, 1.8); scene.add(ambientLight); refs.current.ambientLight = ambientLight;
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.5); dirLight.position.set(50, 100, 50); house.add(dirLight); house.add(dirLight.target); refs.current.dirLight = dirLight;
 
@@ -1359,17 +1669,16 @@ const App = () => {
     let animationId;
     const animate = () => {
       animationId = requestAnimationFrame(animate);
+      if (stateRef.current.gameState !== 'playing' || stateRef.current.isEditMode) stopDoorTransit();
       if(stateRef.current.gameState.startsWith('minigame') || stateRef.current.gameState === 'game_selection') return; 
+      const samplePerformance = renderSampleRef.current;
+      const frameStartedAt = samplePerformance ? performance.now() : 0;
 
       const targetAmbient = stateRef.current.isNight ? 1.3 : 1.8; const targetDir = stateRef.current.isNight ? 0.6 : 1.5; 
       if (refs.current.ambientLight) refs.current.ambientLight.intensity = THREE.MathUtils.lerp(refs.current.ambientLight.intensity, targetAmbient, 0.05);
       if (refs.current.dirLight) refs.current.dirLight.intensity = THREE.MathUtils.lerp(refs.current.dirLight.intensity, targetDir, 0.05);
 
-      refs.current.houseGroup.traverse(child => {
-          if (child.name === 'furnitureLight') { const maxInt = child.userData.intensity || 0.8; child.intensity = THREE.MathUtils.lerp(child.intensity, stateRef.current.isNight ? maxInt : 0.0, 0.05); }
-          if (child.name === 'furnitureBulb' && child.material) child.material.emissiveIntensity = THREE.MathUtils.lerp(child.material.emissiveIntensity, stateRef.current.isNight ? 0.6 : 0.0, 0.05); 
-          if (child.name === 'furnitureGlowPart' && child.material) child.material.opacity = THREE.MathUtils.lerp(child.material.opacity, stateRef.current.isNight ? 0.35 : 0.0, 0.05); 
-      });
+      updateHouseLighting(stateRef.current);
 
       const time = Date.now();
       if (stateRef.current.gameState === 'title' || stateRef.current.gameState === 'login') {
@@ -1383,16 +1692,56 @@ const App = () => {
           if (Math.abs(stateRef.current.currentRotation) < 0.005) { stateRef.current.currentRotation = 0; stateRef.current.targetRotation = 0; house.rotation.y = 0; setGameState('playing'); stateRef.current.gameState = 'playing'; stateRef.current.transitionInit = false; }
       } 
       else if (stateRef.current.gameState === 'playing') {
-          const keys = stateRef.current.keysPressed; let mDir = new THREE.Vector2(0, 0);
+          const game = stateRef.current;
+          const doorTime = performance.now();
+          updateDoorTransit(game, doorTime);
+          const keys = game.keysPressed; let mDir = new THREE.Vector2(0, 0);
           if (keys['w'] || keys['arrowup']) mDir.y -= 1; if (keys['s'] || keys['arrowdown']) mDir.y += 1;
           if (keys['a'] || keys['arrowleft']) mDir.x -= 1; if (keys['d'] || keys['arrowright']) mDir.x += 1;
           let isMoving = false;
-          if (mDir.length() > 0) {
-              isMoving = true; mDir.normalize(); const angle = stateRef.current.currentRotation - Math.PI/4; const tx = mDir.x * Math.cos(angle) - mDir.y * Math.sin(angle), tz = mDir.x * Math.sin(angle) + mDir.y * Math.cos(angle); stateRef.current.targetMurinOffset.x += tx * MOVEMENT_SPEED; stateRef.current.targetMurinOffset.y += tz * MOVEMENT_SPEED; const lim = 5.5; stateRef.current.targetMurinOffset.x = THREE.MathUtils.clamp(stateRef.current.targetMurinOffset.x, -lim, lim); stateRef.current.targetMurinOffset.y = THREE.MathUtils.clamp(stateRef.current.targetMurinOffset.y, -lim, lim);
-              if (stateRef.current.mascotStatus === 'idle') setMascotStatus('jump');
-          } else if (stateRef.current.mascotStatus === 'jump' && stateRef.current.murinChat === "") { setMascotStatus('idle'); }
+          let stairPassage = null;
+          if (!doorTransit && mDir.length() > 0) {
+              isMoving = true;
+              const motion = mDir.normalize().rotateAround(new THREE.Vector2(), game.currentRotation - Math.PI / 4);
+              game.targetMurinOffset.addScaledVector(motion, MOVEMENT_SPEED);
+              if (!game.isEditMode && game.isMurinSpawned) {
+                  stairPassage = findStairPassage(game.rooms, game.selectedRoomIndex, game.targetMurinOffset, motion);
+                  if (stairPassage && game.rooms[stairPassage.nextRoomIndex].pos[1] > game.rooms[game.selectedRoomIndex].pos[1]
+                      && (murinSupportRoom !== game.selectedRoomIndex || murinSupportY < ROOM_SIZE - 1.5)) {
+                      stairPassage = null;
+                  }
+              }
+              const direction = stairPassage?.direction;
+              const exitLimit = STAIR_CROSSING + 0.25;
+              game.targetMurinOffset.x = THREE.MathUtils.clamp(game.targetMurinOffset.x, direction?.x < 0 ? -exitLimit : -WALK_LIMIT, direction?.x > 0 ? exitLimit : WALK_LIMIT);
+              game.targetMurinOffset.y = THREE.MathUtils.clamp(game.targetMurinOffset.y, direction?.y < 0 ? -exitLimit : -WALK_LIMIT, direction?.y > 0 ? exitLimit : WALK_LIMIT);
+          }
 
-          stateRef.current.murinOffset.lerp(stateRef.current.targetMurinOffset, MOVEMENT_LERP); stateRef.current.currentRotation = THREE.MathUtils.lerp(stateRef.current.currentRotation, stateRef.current.targetRotation, 0.1); house.rotation.y = stateRef.current.currentRotation;
+          game.murinOffset.lerp(game.targetMurinOffset, MOVEMENT_LERP);
+          if (!doorTransit && !stairPassage && isMoving && !game.isEditMode && game.isMurinSpawned && murinSupportY <= FLOOR_SURFACE_Y + 0.55) {
+              const touched = findTouchedDoor(game.rooms, game.selectedRoomIndex, game.murinOffset, mDir);
+              if (touched && doorHinge(touched.source) && doorHinge(touched.destination)) {
+                  doorTransit = { ...touched, startedAt: doorTime, arrived: false };
+                  game.isMovingThroughDoor = true;
+                  const door = game.rooms[game.selectedRoomIndex].furniture[touched.source.doorIndex];
+                  const along = doorAlongWall(door);
+                  game.targetMurinOffset.set(isLeftWall(door.rotation) ? -WALK_LIMIT : along, isLeftWall(door.rotation) ? along : -WALK_LIMIT);
+              }
+          }
+          if (stairPassage && game.murinOffset.dot(stairPassage.direction) >= STAIR_CROSSING) {
+              const from = game.rooms[game.selectedRoomIndex].pos;
+              const to = game.rooms[stairPassage.nextRoomIndex].pos;
+              const originShift = new THREE.Vector2(to[0] - from[0], to[2] - from[2]);
+              game.murinOffset.sub(originShift);
+              game.targetMurinOffset.sub(originShift);
+              murinSupportY += from[1] - to[1];
+              murinDisplayY += from[1] - to[1];
+              murinClimb = null;
+              murinSupportRoom = stairPassage.nextRoomIndex;
+              game.selectedRoomIndex = stairPassage.nextRoomIndex;
+              setSelectedRoomIndex(stairPassage.nextRoomIndex);
+          }
+          game.currentRotation = THREE.MathUtils.lerp(game.currentRotation, game.targetRotation, 0.1); house.rotation.y = game.currentRotation;
           const targetRoomForCam = stateRef.current.rooms[stateRef.current.selectedRoomIndex] || {pos: [0,0,0]}; const center = new THREE.Vector3(targetRoomForCam.pos[0], targetRoomForCam.pos[1] + 6, targetRoomForCam.pos[2]).applyEuler(house.rotation); stateRef.current.cameraFocusPoint.lerp(center, 0.08); camera.position.copy(stateRef.current.cameraFocusPoint).add(new THREE.Vector3(1000, 1000, 1000)); camera.lookAt(stateRef.current.cameraFocusPoint); camera.zoom = THREE.MathUtils.lerp(camera.zoom, stateRef.current.targetZoom, 0.1); camera.updateProjectionMatrix();
 
           const targetRoom = stateRef.current.rooms[stateRef.current.selectedRoomIndex];
@@ -1401,27 +1750,88 @@ const App = () => {
               refs.current.murin.visible = murinVisible;
               refs.current.murin.traverse(child => { child.visible = murinVisible; });
               if (refs.current.shadow) refs.current.shadow.visible = murinVisible;
-              let targetRotZ = 0; let scaleX = MURIN_SIZE; let scaleY = MURIN_SIZE; let jumpVal = 0; let spinProgress = 0;
-              if (stateRef.current.spawnStartTime) {
-                  const elapsed = Date.now() - stateRef.current.spawnStartTime;
-                  if (elapsed < 800) { const progress = elapsed / 800; const c4 = (2 * Math.PI) / 3; let spring = progress === 0 ? 0 : progress === 1 ? 1 : Math.pow(2, -10 * progress) * Math.sin((progress * 10 - 0.75) * c4) + 1; scaleX = MURIN_SIZE * spring; scaleY = MURIN_SIZE * spring; } else stateRef.current.spawnStartTime = null;
+              let targetRotZ = 0;
+              let scaleX = MURIN_SIZE;
+              let scaleY = MURIN_SIZE;
+              let jumpVal = 0;
+              let spinProgress = 0;
+              let pose = 'idle';
+              if (game.spawnStartTime) {
+                  const elapsed = time - game.spawnStartTime;
+                  if (elapsed < 800) {
+                      const progress = elapsed / 800;
+                      const spring = progress === 0 ? 0 : Math.pow(2, -10 * progress) * Math.sin((progress * 10 - 0.75) * (2 * Math.PI / 3)) + 1;
+                      scaleX = scaleY = MURIN_SIZE * spring;
+                  } else game.spawnStartTime = null;
+              } else if (isMoving) {
+                  const stride = Math.sin(time * 0.015);
+                  targetRotZ = stride * 0.125;
+                  jumpVal = Math.abs(stride) * 0.4;
+                  scaleX = MURIN_SIZE * (1 - Math.abs(stride) * 0.05);
+                  scaleY = MURIN_SIZE * (1 + Math.abs(stride) * 0.05);
               } else {
-                  if (stateRef.current.mascotStatus === 'spin') { stateRef.current.murinSpin += 0.08; spinProgress = Math.min(stateRef.current.murinSpin, Math.PI); jumpVal = Math.sin(spinProgress) * 1.5; targetRotZ = 0; scaleX = MURIN_SIZE * (1 - Math.sin(spinProgress) * 0.1); scaleY = MURIN_SIZE * (1 + Math.sin(spinProgress) * 0.1); if (stateRef.current.murinSpin >= Math.PI) { setMascotStatus('idle'); stateRef.current.murinSpin = 0; } } else if (isMoving) { targetRotZ = Math.sin(time * 0.015) * 0.125; jumpVal = Math.abs(Math.sin(time * 0.015)) * 0.4; scaleX = MURIN_SIZE * (1 - Math.abs(Math.sin(time * 0.015)) * 0.05); scaleY = MURIN_SIZE * (1 + Math.abs(Math.sin(time * 0.015)) * 0.05); } else { jumpVal = Math.abs(Math.sin(time * 0.002)) * 0.05; scaleX = MURIN_SIZE * (1 + Math.sin(time * 0.003) * 0.02); scaleY = MURIN_SIZE * (1 - Math.sin(time * 0.003) * 0.02); stateRef.current.murinSpin = 0; }
+                  jumpVal = Math.abs(Math.sin(time * 0.002)) * 0.05;
+                  scaleX = MURIN_SIZE * (1 + Math.sin(time * 0.003) * 0.02);
+                  scaleY = MURIN_SIZE * (1 - Math.sin(time * 0.003) * 0.02);
               }
+
+              if (game.murinJumpStartedAt !== null) {
+                  const progress = (doorTime - game.murinJumpStartedAt) / MURIN_JUMP_MS;
+                  if (progress >= 1) game.murinJumpStartedAt = null;
+                  else {
+                      spinProgress = Math.PI * THREE.MathUtils.clamp(progress, 0, 1);
+                      const rise = Math.sin(spinProgress);
+                      jumpVal = MURIN_JUMP_HEIGHT * rise;
+                      scaleX *= 1 - rise * 0.1;
+                      scaleY *= 1 + rise * 0.1;
+                      if (game.murinJumpCelebration) pose = 'spin';
+                  }
+              }
+
               if (refs.current.murin.visible) {
-                  animateMurinParts(refs.current.murinParts, { time, isMoving, status: stateRef.current.mascotStatus, spinProgress, bodyTilt: targetRotZ });
-                  const murinLocalPos = new THREE.Vector3(targetRoom.pos[0] + stateRef.current.murinOffset.x, targetRoom.pos[1] + 1.5 + jumpVal, targetRoom.pos[2] + stateRef.current.murinOffset.y);
+                  animateMurinParts(refs.current.murinParts, { time, isMoving, status: pose, spinProgress, bodyTilt: targetRotZ });
+                  const roomIndex = stateRef.current.selectedRoomIndex;
+                  const x = targetRoom.pos[0] + stateRef.current.murinOffset.x;
+                  const z = targetRoom.pos[2] + stateRef.current.murinOffset.y;
+                  const { height: surfaceY, stair } = findMurinSupport(targetRoom, roomIndex, x, z);
+                  if (roomIndex !== murinSupportRoom) {
+                    murinDisplayY = surfaceY;
+                    murinClimb = null;
+                  } else if (!stair && surfaceY > murinSupportY + 0.16) {
+                    murinClimb = { from: murinDisplayY, to: surfaceY, start: doorTime };
+                  } else if (stair || (murinClimb && surfaceY < murinClimb.to - 0.16)) {
+                    murinClimb = null;
+                  }
+                  if (murinClimb) {
+                    const progress = THREE.MathUtils.clamp((doorTime - murinClimb.start) / 280, 0, 1);
+                    const eased = 1 - (1 - progress) ** 2;
+                    murinDisplayY = THREE.MathUtils.lerp(murinClimb.from, murinClimb.to, eased) + 0.36 * Math.sin(Math.PI * progress);
+                    if (progress === 1) murinClimb = null;
+                  } else {
+                    murinDisplayY = THREE.MathUtils.lerp(murinDisplayY, surfaceY, 0.3);
+                  }
+                  murinSupportY = surfaceY;
+                  murinSupportRoom = roomIndex;
+                  const murinLocalPos = new THREE.Vector3(x, targetRoom.pos[1] + murinDisplayY + 1.5 - FLOOR_SURFACE_Y + jumpVal, z);
                   const murin = refs.current.murin;
                   house.localToWorld(murin.position.copy(murinLocalPos));
                   murin.quaternion.copy(camera.quaternion);
                   murin.scale.set(scaleX, scaleY, 1);
 
-                  const projected = murin.position.clone().project(camera);
-                  const screenX = (projected.x * 0.5 + 0.5) * container.clientWidth;
-                  const screenY = (projected.y * -0.5 + 0.5) * container.clientHeight;
-                  const halfHeight = (scaleY * container.clientHeight * camera.zoom) / (2 * (camera.top - camera.bottom));
-                  setMurinScreenPos({ x: screenX, y: screenY - halfHeight - 26 });
-                  if (refs.current.shadow) { refs.current.shadow.position.set(murinLocalPos.x, targetRoom.pos[1] + 0.27, murinLocalPos.z); refs.current.shadow.scale.setScalar(1 - (jumpVal * 0.2)); }
+                  const bubble = murinBubbleRef.current;
+                  if (bubble) {
+                    camera.updateMatrixWorld();
+                    const projected = projectedMurin.copy(murin.position).project(camera);
+                    const screenX = (projected.x * 0.5 + 0.5) * viewportWidth;
+                    const screenY = (projected.y * -0.5 + 0.5) * viewportHeight;
+                    const halfHeight = (scaleY * viewportHeight * camera.zoom) / (2 * (camera.top - camera.bottom));
+                    bubble.style.transform = `translate3d(${screenX}px, ${screenY - halfHeight - 26}px, 0) translate(-50%, -100%)`;
+                    bubble.style.visibility = 'visible';
+                  }
+                  if (refs.current.shadow) {
+                    refs.current.shadow.position.set(x, targetRoom.pos[1] + surfaceY + 0.02, z);
+                    refs.current.shadow.scale.setScalar((surfaceY > FLOOR_SURFACE_Y + 0.1 ? 0.55 : 1) * (1 - jumpVal * 0.2));
+                  }
               }
           }
       }
@@ -1429,17 +1839,48 @@ const App = () => {
       if (refs.current.previewRoomGroup) { const pulse = 0.3 + Math.abs(Math.sin(time * 0.004)) * 0.5; refs.current.previewRoomGroup.traverse(child => { if (child.isMesh && child.material) { child.material.opacity = pulse; child.material.emissive = new THREE.Color('#4f46e5'); child.material.emissiveIntensity = pulse * 0.6; } }); }
       renderer.clear();
       renderer.render(scene, camera);
+      samplePerformance?.(frameStartedAt, renderer.info.render);
     }; animate();
     
-    const handleKeyDown = (e) => { if (stateRef.current.gameState !== 'playing') return; const key = e.key.toLowerCase(); if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd'].includes(key)) e.preventDefault(); stateRef.current.keysPressed[key] = true; if (key === 'escape' && stateRef.current.previewPos) { setPreviewPos(null); return; } if (stateRef.current.activeFurniture) { if (key === 'escape') stateRef.current.cancelPlacement(); if (key === 'r') { let isWall = false; let isStair = false; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(i => { if(i.id === stateRef.current.activeFurniture) { isWall = i.isWallMount; isStair = i.isStair; } })); if (!isWall && !isStair) { stateRef.current.activeRotation += Math.PI/2; setRotationTrigger(t => t+1); } } } };
+    const handleKeyDown = (event) => {
+      const game = stateRef.current;
+      if (game.gameState !== 'playing') return;
+      const key = event.key.toLowerCase();
+      if (key === ' ') {
+        if (event.target instanceof HTMLElement && event.target.closest('button, input, select, textarea, [contenteditable="true"]')) return;
+        event.preventDefault();
+        if (!event.repeat && !game.isEditMode && !game.isMovingThroughDoor && game.isMurinSpawned
+            && game.murinJumpStartedAt === null) {
+          game.murinJumpStartedAt = performance.now();
+          game.murinJumpCelebration = false;
+        }
+        return;
+      }
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd'].includes(key)) event.preventDefault();
+      game.keysPressed[key] = true;
+      if (key === 'escape' && game.previewPos) {
+        setPreviewPos(null);
+        return;
+      }
+      if (!game.activeFurniture) return;
+      if (key === 'escape') game.cancelPlacement();
+      if (key === 'r') {
+        const item = findFurnitureModelInfo(game.activeFurniture);
+        if (!item?.isWallMount && !item?.isStair) {
+          game.activeRotation += Math.PI / 2;
+          setRotationTrigger(value => value + 1);
+        }
+      }
+    };
+    const handleKeyUp = (event) => { stateRef.current.keysPressed[event.key.toLowerCase()] = false; };
     const handleWheel = (e) => { if (stateRef.current.gameState !== 'playing') return; e.preventDefault(); const zoomSpeed = 0.0015; stateRef.current.targetZoom = THREE.MathUtils.clamp(stateRef.current.targetZoom - e.deltaY * zoomSpeed, 0.4, 4.0); };
     let initialPinchDist = null;
     const handleTouchStart = (e) => { if (stateRef.current.gameState !== 'playing') return; if (e.touches.length >= 2) { initialPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); stateRef.current.isDraggingView = false; } };
     const handleTouchMove = (e) => { if (stateRef.current.gameState !== 'playing') return; if (e.touches.length >= 2 && initialPinchDist !== null) { e.preventDefault(); const currentDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); const delta = initialPinchDist - currentDist; stateRef.current.targetZoom = THREE.MathUtils.clamp(stateRef.current.targetZoom - delta * 0.015, 0.4, 4.0); initialPinchDist = currentDist; } };
     const handleTouchEnd = (e) => { if (e.touches.length < 2) initialPinchDist = null; };
-    const handleResize = () => { if (!container || !camera || !renderer) return; const w = container.clientWidth; const h = container.clientHeight; const newAspect = w / h; camera.left = -d * newAspect; camera.right = d * newAspect; camera.top = d; camera.bottom = -d; camera.updateProjectionMatrix(); renderer.setSize(w, h); };
-    container.addEventListener('wheel', handleWheel, { passive: false }); container.addEventListener('touchstart', handleTouchStart, { passive: false }); container.addEventListener('touchmove', handleTouchMove, { passive: false }); container.addEventListener('touchmove', handleResize, { passive: true }); container.addEventListener('touchend', handleTouchEnd); window.addEventListener('keydown', handleKeyDown); window.addEventListener('keyup', e => stateRef.current.keysPressed[e.key.toLowerCase()] = false); window.addEventListener('resize', handleResize);
-    return () => { cancelAnimationFrame(animationId); renderer.dispose(); if (container && renderer.domElement && container.contains(renderer.domElement)) container.removeChild(renderer.domElement); container.removeEventListener('wheel', handleWheel); container.removeEventListener('touchstart', handleTouchStart); container.removeEventListener('touchmove', handleTouchMove); container.removeEventListener('touchmove', handleTouchEnd); window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('resize', handleResize); }
+    const handleResize = () => { if (!container || !camera || !renderer) return; const w = viewportWidth = container.clientWidth; const h = viewportHeight = container.clientHeight; const newAspect = w / h; camera.left = -d * newAspect; camera.right = d * newAspect; camera.top = d; camera.bottom = -d; camera.updateProjectionMatrix(); renderer.setSize(w, h); };
+    container.addEventListener('wheel', handleWheel, { passive: false }); container.addEventListener('touchstart', handleTouchStart, { passive: false }); container.addEventListener('touchmove', handleTouchMove, { passive: false }); container.addEventListener('touchmove', handleResize, { passive: true }); container.addEventListener('touchend', handleTouchEnd); window.addEventListener('keydown', handleKeyDown); window.addEventListener('keyup', handleKeyUp); window.addEventListener('resize', handleResize);
+    return () => { cancelAnimationFrame(animationId); renderer.dispose(); if (container && renderer.domElement && container.contains(renderer.domElement)) container.removeChild(renderer.domElement); container.removeEventListener('wheel', handleWheel); container.removeEventListener('touchstart', handleTouchStart); container.removeEventListener('touchmove', handleTouchMove); container.removeEventListener('touchmove', handleTouchEnd); window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); window.removeEventListener('resize', handleResize); }
   }, []); 
 
   const updatePreviewPosition = (clientX, clientY) => {
@@ -1447,7 +1888,7 @@ const App = () => {
     let floorHit = null; let surfaceHit = null; let wallHit = null; let isAccessory = false; let isWallMount = false; let activeGridSize = [2, 2]; let isWindow = false; let isStair = false;
     FURNITURE_CATEGORIES.forEach(c => c.items.forEach(i => { if(i.id === stateRef.current.activeFurniture) { isAccessory = i.isAccessory; isWallMount = i.isWallMount; activeGridSize = i.gridSize; isWindow = i.isWindow; isStair = i.isStair; } }));
     for (let h of hits) { if (h.object.userData.index === stateRef.current.selectedRoomIndex) { if (h.object.userData.type === 'room_floor' && !floorHit) floorHit = h; if ((h.object.userData.type === 'room_wall_L' || h.object.userData.type === 'room_wall_B') && !wallHit) wallHit = h; } if (isAccessory && !surfaceHit && h.object.userData.type === 'placed_furniture' && h.object.userData.roomId === stateRef.current.selectedRoomIndex) { if (h.face && h.face.normal.y > 0.5) surfaceHit = h; } }
-    if (isStair) {
+    if (isStair && !isWallMount) {
         const stairHit = floorHit || hits.find(h => h.object.userData.index === stateRef.current.selectedRoomIndex && h.object.userData.type?.startsWith('room_'));
         if (stairHit) {
             const roomPos = stateRef.current.rooms[stateRef.current.selectedRoomIndex].pos;
@@ -1472,10 +1913,23 @@ const App = () => {
     if (isWallMount) {
         if (wallHit) {
             const roomPos = stateRef.current.rooms[stateRef.current.selectedRoomIndex].pos; const localPoint = wallHit.point.clone(); refs.current.houseGroup.worldToLocal(localPoint);
-            let lx, ly, lz, rot; let [gw, gd] = activeGridSize; 
+            let lx, ly, lz, rot; let [gw, gd] = activeGridSize;
+            if (DOOR_IDS.has(stateRef.current.activeFurniture)) gd = gw;
             if (wallHit.object.userData.type === 'room_wall_L') { lx = isWindow ? -ROOM_SIZE/2 - WALL_THICKNESS/2 : -ROOM_SIZE/2 + WALL_THICKNESS/2 + 0.1; lz = Math.round((localPoint.z - roomPos[2]) / CELL_SIZE) * CELL_SIZE; ly = Math.round((localPoint.y - roomPos[1]) / CELL_SIZE) * CELL_SIZE; rot = Math.PI / 2; if (gd % 2 !== 0) lz = (Math.floor((localPoint.z - roomPos[2]) / CELL_SIZE) + 0.5) * CELL_SIZE; lz = Math.max(-ROOM_SIZE/2 + (gd*CELL_SIZE)/2, Math.min(ROOM_SIZE/2 - (gd*CELL_SIZE)/2, lz));
             } else { lz = isWindow ? -ROOM_SIZE/2 - WALL_THICKNESS/2 : -ROOM_SIZE/2 + WALL_THICKNESS/2 + 0.1; lx = Math.round((localPoint.x - roomPos[0]) / CELL_SIZE) * CELL_SIZE; ly = Math.round((localPoint.y - roomPos[1]) / CELL_SIZE) * CELL_SIZE; rot = 0; if (gw % 2 !== 0) lx = (Math.floor((localPoint.x - roomPos[0]) / CELL_SIZE) + 0.5) * CELL_SIZE; lx = Math.max(-ROOM_SIZE/2 + (gw*CELL_SIZE)/2, Math.min(ROOM_SIZE/2 - (gw*CELL_SIZE)/2, lx)); }
-            ly = Math.max(WALL_THICKNESS, Math.min(ROOM_SIZE - 2, ly)); refs.current.furniturePreview.position.set(lx, ly, lz); refs.current.furniturePreview.rotation.y = rot; stateRef.current.activeRotation = rot; refs.current.lastPreviewPos = [lx, ly, lz];
+            if (stateRef.current.activeFurniture === 'stair_1') {
+                const side = wallHit.object.userData.type === 'room_wall_L' ? 'left' : 'back';
+                const pose = getWallLadderPose(side, side === 'left' ? lz : lx);
+                [lx, ly, lz] = pose.pos;
+                rot = pose.rotation;
+            } else if (DOOR_IDS.has(stateRef.current.activeFurniture)) {
+                ly = DOOR_CENTER_Y;
+                if (isLeftWall(rot)) lx = DOOR_WALL_DEPTH;
+                else lz = DOOR_WALL_DEPTH;
+            } else {
+                ly = Math.max(WALL_THICKNESS, Math.min(ROOM_SIZE - 2, ly));
+            }
+            refs.current.furniturePreview.position.set(lx, ly, lz); refs.current.furniturePreview.rotation.y = rot; stateRef.current.activeRotation = rot; refs.current.lastPreviewPos = [lx, ly, lz];
             const collided = checkCollision(lx, ly, lz, stateRef.current.activeFurniture, stateRef.current.selectedRoomIndex, rot); stateRef.current.isCollision = collided; setIsCollision(collided); refs.current.furniturePreview.userData.previewTintColor = collided ? INVALID_COLOR : VALID_COLOR; applyPreviewTint(refs.current.furniturePreview, collided ? INVALID_COLOR : VALID_COLOR);
         } return; 
     }
@@ -1543,13 +1997,15 @@ const App = () => {
     const startRoom = selectedIsConnected && selectedRoom ? selectedRoom : currentRoom;
     const goingUp = targetRoom.pos[1] > startRoom.pos[1];
     focusRoom(targetIndex);
-    setMascotStatus('jump');
+    stateRef.current.murinJumpStartedAt = performance.now();
+    stateRef.current.murinJumpCelebration = false;
     showMurinChat(goingUp ? '\uACC4\uB2E8\uC73C\uB85C \uC704\uCE35\uC5D0 \uC62C\uB77C\uC654\uC5B4\uC694!' : '\uACC4\uB2E8\uC73C\uB85C \uC544\uB798\uCE35\uC5D0 \uB0B4\uB824\uC654\uC5B4\uC694!', 1800);
     return true;
   }, [focusRoom, showNotification, showMurinChat]);
 
   const handlePointerDown = (e) => {
     if (!e.isPrimary) return; if (stateRef.current.gameState !== 'playing') return;
+    if (stateRef.current.isMovingThroughDoor) return;
     if (e.button === 2 && stateRef.current.activeFurniture) { let isWall = false; let isStair = false; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(i => { if(i.id === stateRef.current.activeFurniture) { isWall = i.isWallMount; isStair = i.isStair; } })); if (!isWall && !isStair) { stateRef.current.activeRotation += Math.PI/2; setRotationTrigger(t => t+1); } return; }
     if (!refs.current.renderer) return; const rect = refs.current.renderer.domElement.getBoundingClientRect(); refs.current.mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1; refs.current.mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1; refs.current.raycaster.setFromCamera(refs.current.mouse, refs.current.camera); const hits = refs.current.raycaster.intersectObjects(refs.current.houseGroup.children, true);
     if (!stateRef.current.isEditMode) {
@@ -1559,9 +2015,8 @@ const App = () => {
         const [murinHit] = raycaster.intersectObjects([body, leftEar, rightEar, tail], true);
         const occluder = hits.find(({ object }) => object.isMesh && object.visible && object.material.depthWrite);
         if (murinHit && (!occluder || murinHit.distance < occluder.distance)) {
-          stateRef.current.murinSpin = 0;
-          stateRef.current.mascotStatus = 'spin';
-          setMascotStatus('spin');
+          stateRef.current.murinJumpStartedAt = performance.now();
+          stateRef.current.murinJumpCelebration = true;
           showMurinChat(MURIN_QUOTES[Math.floor(Math.random() * MURIN_QUOTES.length)], 2000);
           spawnParticles(e.clientX, e.clientY);
           return;
@@ -1573,7 +2028,10 @@ const App = () => {
         const { roomId, furnitureIndex } = stairHit.object.userData;
         const targetFurniture = stateRef.current.rooms[roomId]?.furniture?.[furnitureIndex];
         const stairItem = targetFurniture ? FURNITURE_CATEGORIES.flatMap(c => c.items).find(item => item.id === targetFurniture.id) : null;
-        if (stairItem?.isStair && takeStair(roomId, targetFurniture)) return;
+        if (stairItem?.isStair) {
+          if (stairItem.isWallMount) takeStair(roomId, getPlacedFurniturePose(targetFurniture));
+          return;
+        }
       }
       const roomHit = hits.find(h => h.object.userData.type?.startsWith('room_'));
       if (roomHit && typeof roomHit.object.userData.index === 'number') focusRoom(roomHit.object.userData.index);
@@ -1585,7 +2043,7 @@ const App = () => {
             const fHit = hits.find(h => h.object.userData.type === 'placed_furniture');
             if (fHit) {
                 const { roomId, furnitureIndex } = fHit.object.userData;
-                if (roomId === stateRef.current.selectedRoomIndex) { const target = stateRef.current.rooms[roomId].furniture[furnitureIndex]; refs.current.lastPreviewPos = null; setRelocatingData({ index: furnitureIndex, original: {...target} }); setActiveFurniture(target.id); setActiveColor(target.color); stateRef.current.activeRotation = target.rotation || 0; setRooms(prevRooms => prevRooms.map((room, idx) => { if (idx === roomId) return { ...room, furniture: room.furniture.filter((_, fIdx) => fIdx !== furnitureIndex) }; return room; })); isDraggingFurnitureRef.current = true; if (mountRef.current) mountRef.current.style.cursor = 'grabbing'; updatePreviewPosition(e.clientX, e.clientY); return; }
+                if (roomId === stateRef.current.selectedRoomIndex) { const target = getPlacedFurniturePose(stateRef.current.rooms[roomId].furniture[furnitureIndex]); refs.current.lastPreviewPos = null; setRelocatingData({ index: furnitureIndex, original: {...target} }); setActiveFurniture(target.id); setActiveColor(target.color); stateRef.current.activeRotation = target.rotation || 0; setRooms(prevRooms => prevRooms.map((room, idx) => { if (idx === roomId) return { ...room, furniture: room.furniture.filter((_, fIdx) => fIdx !== furnitureIndex) }; return room; })); isDraggingFurnitureRef.current = true; if (mountRef.current) mountRef.current.style.cursor = 'grabbing'; updatePreviewPosition(e.clientX, e.clientY); return; }
             }
             const roomHit = hits.find(h => h.object.userData.type?.startsWith('room_')); if (roomHit && typeof roomHit.object.userData.index === 'number') focusRoom(roomHit.object.userData.index);
         }
@@ -1596,7 +2054,6 @@ const App = () => {
   const handlePointerMove = (e) => { if (!e.isPrimary) return; if (stateRef.current.isDraggingView && stateRef.current.gameState === 'playing') { stateRef.current.targetRotation += (e.clientX - stateRef.current.lastInputX) * 0.008; stateRef.current.lastInputX = e.clientX; } if (isDraggingFurnitureRef.current && stateRef.current.activeFurniture && stateRef.current.gameState === 'playing') updatePreviewPosition(e.clientX, e.clientY); };
   const handlePointerUp = (e) => { if (!e.isPrimary) return; stateRef.current.isDraggingView = false; isDraggingFurnitureRef.current = false; if (mountRef.current) { mountRef.current.style.cursor = stateRef.current.activeFurniture ? 'grab' : 'default'; } };
 
-  useEffect(() => { if (refs.current.murinParts) animateMurinParts(refs.current.murinParts, { time: Date.now(), isMoving: false, status: mascotStatus, spinProgress: 0, bodyTilt: 0 }); }, [mascotStatus]);
 
   useEffect(() => {
     if (isFurnitureMenuOpen) {
@@ -1614,19 +2071,60 @@ const App = () => {
   useEffect(() => {
     if (!refs.current.houseGroup) return;
     try {
-      refs.current.roomMeshes.forEach(m => { disposeThreeObject(m); refs.current.houseGroup.remove(m); }); refs.current.roomMeshes = [];
+      const graph = refs.current;
+      const markHouseChanged = () => { graph.houseRevision = (graph.houseRevision ?? 0) + 1; };
+      markHouseChanged();
+      const previousRooms = graph.roomMeshes;
+      if (graph.furniturePreview) {
+        disposeThreeObject(graph.furniturePreview);
+        graph.furniturePreview.removeFromParent();
+      }
+      for (const room of previousRooms) {
+        const guides = room.getObjectByName('roomEditGuides');
+        if (guides) { disposeThreeObject(guides); room.remove(guides); }
+      }
       if (refs.current.previewRoomGroup) { disposeThreeObject(refs.current.previewRoomGroup); refs.current.houseGroup.remove(refs.current.previewRoomGroup); refs.current.previewRoomGroup = null; }
       refs.current.roomMeshes = rooms.map((r, i) => {
+        const doorConnections = r.furniture.map((item, index) => DOOR_IDS.has(item.id) && Boolean(getDoorDestination(rooms, i, index))).join();
+        const previous = previousRooms[i];
+        if (previous?.userData.roomData === r && previous.userData.doorConnections === doorConnections) return previous;
+
         const roomGroup = createRoomMesh(i, r);
-        r.furniture.forEach((f, idx) => { let it = null; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(cItem => { if(cItem.id === f.id) it = cItem; })); if (it) { const f3d = create3DFurniture(it.typeId, f.color); const meshUserData = { type: 'placed_furniture', roomId: i, furnitureIndex: idx }; f3d.userData.meshUserData = meshUserData; const fPosY = f.pos[1] !== undefined ? f.pos[1] : WALL_THICKNESS/2; f3d.position.set(f.pos[0], fPosY, f.pos[2]); f3d.rotation.y = f.rotation || 0; f3d.traverse(c => { if(c.isMesh) c.userData = { ...c.userData, ...meshUserData }; }); roomGroup.add(f3d); } });
-        if (isEditMode && i === selectedRoomIndex) { const floorGrid = new THREE.GridHelper(ROOM_SIZE, GRID_COUNT, 0x888888, 0xbbbbbb); floorGrid.position.y = WALL_THICKNESS/2 + 0.02; floorGrid.material.opacity = 0.15; floorGrid.material.transparent = true; roomGroup.add(floorGrid); const wallLGrid = new THREE.GridHelper(ROOM_SIZE, GRID_COUNT, 0x888888, 0xbbbbbb); wallLGrid.rotation.z = -Math.PI / 2; wallLGrid.position.set(-ROOM_SIZE/2 + 0.02, ROOM_SIZE/2 - WALL_THICKNESS/2, 0); wallLGrid.material.opacity = 0.15; wallLGrid.material.transparent = true; roomGroup.add(wallLGrid); const wallBGrid = new THREE.GridHelper(ROOM_SIZE, GRID_COUNT, 0x888888, 0xbbbbbb); wallBGrid.rotation.x = Math.PI / 2; wallBGrid.position.set(0, ROOM_SIZE/2 - WALL_THICKNESS/2, -ROOM_SIZE/2 + 0.02); wallBGrid.material.opacity = 0.15; wallBGrid.material.transparent = true; roomGroup.add(wallBGrid); }
-        refs.current.houseGroup.add(roomGroup); return roomGroup;
+        roomGroup.userData.roomData = r;
+        roomGroup.userData.doorConnections = doorConnections;
+        r.furniture.forEach((savedFurniture, idx) => { const f = getPlacedFurniturePose(savedFurniture); let it = null; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(cItem => { if(cItem.id === f.id) it = cItem; })); if (it) { const f3d = create3DFurniture(it.typeId, f.color); const meshUserData = { type: 'placed_furniture', roomId: i, furnitureIndex: idx, murinStair: Boolean(it.isStair && !it.isWallMount), murinDesk: it.id.startsWith('desk_') }; f3d.userData.meshUserData = meshUserData; f3d.userData.onModelReady = markHouseChanged; f3d.userData.murinWalkable = !it.isWallMount && !it.isFloorLight; const fPosY = f.pos[1] !== undefined ? f.pos[1] : WALL_THICKNESS/2; f3d.position.set(f.pos[0], fPosY, f.pos[2]); f3d.rotation.y = f.rotation || 0; f3d.traverse(c => { if(c.isMesh) c.userData = { ...c.userData, ...meshUserData }; }); roomGroup.add(f3d); } });
+
+        graph.houseGroup.add(roomGroup);
+        return roomGroup;
       });
+      previousRooms.forEach((room, index) => {
+        if (room === graph.roomMeshes[index]) return;
+        disposeThreeObject(room);
+        graph.houseGroup.remove(room);
+      });
+      if (isEditMode && graph.roomMeshes[selectedRoomIndex]) {
+        const roomGroup = graph.roomMeshes[selectedRoomIndex];
+        const guides = new THREE.Group();
+        guides.name = 'roomEditGuides';
+        for (const [position, axis, angle] of [
+          [[0, FLOOR_SURFACE_Y + 0.02, 0], 'y', 0],
+          [[-ROOM_SIZE / 2 + 0.02, ROOM_SIZE / 2 - FLOOR_SURFACE_Y, 0], 'z', -Math.PI / 2],
+          [[0, ROOM_SIZE / 2 - FLOOR_SURFACE_Y, -ROOM_SIZE / 2 + 0.02], 'x', Math.PI / 2],
+        ]) {
+          const grid = new THREE.GridHelper(ROOM_SIZE, GRID_COUNT, 0x888888, 0xbbbbbb);
+          grid.position.set(...position);
+          grid.rotation[axis] = angle;
+          grid.material.opacity = 0.15;
+          grid.material.transparent = true;
+          guides.add(grid);
+        }
+        roomGroup.add(guides);
+      }
       if (activeFurniture) {
         let it = null; FURNITURE_CATEGORIES.forEach(c => c.items.forEach(i => {if(i.id === activeFurniture) it = i;}));
         if(it) { 
-            const preview = create3DFurniture(it.typeId, activeColor, 0.5); preview.userData.meshUserData = { type: 'preview_furniture' }; preview.rotation.y = stateRef.current.activeRotation; preview.traverse(c => { if(c.isMesh || c.isSprite) c.userData = { ...c.userData, ...preview.userData.meshUserData }; });
-            if (refs.current.lastPreviewPos) { preview.position.set(...refs.current.lastPreviewPos); } else if (relocatingData) { preview.position.set(relocatingData.original.pos[0], relocatingData.original.pos[1], relocatingData.original.pos[2]); } else { if (it.isWallMount) { const lz = it.isWindow ? -ROOM_SIZE/2 - WALL_THICKNESS/2 : -ROOM_SIZE/2 + WALL_THICKNESS/2 + 0.1; const ly = Math.max(WALL_THICKNESS, Math.round((ROOM_SIZE / 2) / CELL_SIZE) * CELL_SIZE); preview.position.set(0, ly, lz); stateRef.current.activeRotation = 0; preview.rotation.y = 0; } else if (it.isStair) { const pose = getStairWallSnapPose(it.id, 'left'); preview.position.set(pose.x, pose.y, pose.z); stateRef.current.activeRotation = pose.rotation; preview.rotation.y = pose.rotation; } else { preview.position.set(0, WALL_THICKNESS/2, 0); } }
+            const preview = create3DFurniture(it.typeId, activeColor, 0.5); preview.userData.onModelReady = markHouseChanged; preview.userData.meshUserData = { type: 'preview_furniture' }; preview.rotation.y = stateRef.current.activeRotation; preview.traverse(c => { if(c.isMesh || c.isSprite) c.userData = { ...c.userData, ...preview.userData.meshUserData }; });
+            if (refs.current.lastPreviewPos) { preview.position.set(...refs.current.lastPreviewPos); } else if (relocatingData) { preview.position.set(relocatingData.original.pos[0], relocatingData.original.pos[1], relocatingData.original.pos[2]); } else { if (it.id === 'stair_1') { const pose = getWallLadderPose('back'); preview.position.set(...pose.pos); stateRef.current.activeRotation = pose.rotation; preview.rotation.y = pose.rotation; } else if (it.isWallMount) { const lz = it.isDoor ? DOOR_WALL_DEPTH : it.isWindow ? -ROOM_SIZE/2 - WALL_THICKNESS/2 : -ROOM_SIZE/2 + WALL_THICKNESS/2 + 0.1; const ly = it.isDoor ? DOOR_CENTER_Y : Math.max(WALL_THICKNESS, Math.round((ROOM_SIZE / 2) / CELL_SIZE) * CELL_SIZE); preview.position.set(0, ly, lz); stateRef.current.activeRotation = 0; preview.rotation.y = 0; } else if (it.isStair) { const pose = getStairWallSnapPose(it.id, 'left'); preview.position.set(pose.x, pose.y, pose.z); stateRef.current.activeRotation = pose.rotation; preview.rotation.y = pose.rotation; } else { preview.position.set(0, WALL_THICKNESS/2, 0); } }
             refs.current.roomMeshes[selectedRoomIndex]?.add(preview); refs.current.furniturePreview = preview; const p = preview.position; const collided = checkCollision(p.x, p.y, p.z, activeFurniture, selectedRoomIndex, stateRef.current.activeRotation); setIsCollision(collided); stateRef.current.isCollision = collided; preview.userData.previewTintColor = collided ? INVALID_COLOR : VALID_COLOR; applyPreviewTint(preview, collided ? INVALID_COLOR : VALID_COLOR, true);
         }
       } else { refs.current.furniturePreview = null; }
@@ -1697,11 +2195,11 @@ const App = () => {
           .font-noto { font-family: 'Noto Sans KR', sans-serif; }
           @keyframes starTwinkle { 0% { opacity: 0.1; transform: scale(0.6); } 100% { opacity: 0.8; transform: scale(1.4); } }
           .static-star { position: absolute; background: white; border-radius: 50%; box-shadow: 0 0 6px 1px rgba(255,255,255,0.4); animation: starTwinkle 3s ease-in-out infinite alternate; }
-          @keyframes meteorFall { 0% { transform: translate(0, 0); opacity: 0; } 10% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translate(-120vw, 120vh); opacity: 0; } }
-          @keyframes meteorBlink { 0% { opacity: 0.4; transform: scale(0.8); box-shadow: 0 0 2px 1px rgba(255,255,255,0.4); } 100% { opacity: 1; transform: scale(1.2); box-shadow: 0 0 10px 3px rgba(255,255,255,0.8), 0 0 20px 5px rgba(238,242,255,0.6); } }
+          @keyframes meteorFall { 0% { transform: translate(0, 0); opacity: 0; } 10% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translate(calc(0px - max(120vw, 120vh)), max(120vw, 120vh)); opacity: 0; } }
+          @keyframes meteorBlink { 0% { opacity: 0.4; transform: scale(0.8); } 100% { opacity: 1; transform: scale(1.2); } }
           .shooting-star-wrapper { position: absolute; top: -10%; left: var(--start-x); animation: meteorFall var(--duration) linear infinite; animation-delay: var(--delay); opacity: 0; }
           .shooting-star { transform: rotate(-45deg) scale(var(--scale)); display: flex; align-items: center; }
-          .meteor-head { width: 3px; height: 3px; background: white; border-radius: 50%; animation: meteorBlink var(--blink-duration) alternate infinite; }
+          .meteor-head { width: 3px; height: 3px; background: white; border-radius: 50%; box-shadow: 0 0 8px 2px rgba(255,255,255,0.65); animation: meteorBlink var(--blink-duration) alternate infinite; }
           .meteor-tail { width: 150px; height: 0.6px; background: linear-gradient(to right, rgba(255,255,255,0.9), transparent); }
           @keyframes popupEnter { 0% { opacity: 0; transform: scale(0.9) translateY(32px); } 100% { opacity: 1; transform: scale(1) translateY(0); } }
           .tutorial-enter { animation: popupEnter 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
@@ -1723,7 +2221,7 @@ const App = () => {
       <div className="absolute inset-0 bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900 transition-opacity duration-1000 ease-in-out pointer-events-none" style={{ opacity: isNight ? 1 : 0 }} />
 
       <div className={`absolute inset-0 z-[5] pointer-events-none overflow-hidden transition-opacity duration-1000 ease-in-out ${isNight && !gameState.startsWith('minigame') ? 'opacity-100' : 'opacity-0'}`}>
-          {stars.filter(s => s.isShooting).map(star => ( <div key={`shoot-${star.id}`} className="shooting-star-wrapper" style={{ '--start-x': star.shootX, '--delay': star.shootDelay, '--duration': star.shootDuration }}><div className="shooting-star" style={{ '--scale': star.shootScale }}><div className="meteor-head" style={{ '--blink-duration': star.blinkDuration }}></div><div className="meteor-tail"></div></div></div> ))}
+          {isNight && !gameState.startsWith('minigame') && stars.filter(s => s.isShooting).map(star => ( <div key={`shoot-${star.id}`} className="shooting-star-wrapper" style={{ '--start-x': star.shootX, '--delay': star.shootDelay, '--duration': star.shootDuration }}><div className="shooting-star" style={{ '--scale': star.shootScale }}><div className="meteor-head" style={{ '--blink-duration': star.blinkDuration }}></div><div className="meteor-tail"></div></div></div> ))}
       </div>
       <div className={`absolute inset-0 z-[5] pointer-events-none overflow-hidden transition-opacity duration-1000 ease-in-out ${isNight ? 'opacity-100' : 'opacity-0'}`}>
           {stars.filter(s => !s.isShooting).map(star => ( <div key={`static-${star.id}`} className="static-star" style={{ left: star.x, top: star.y, width: `${star.size}px`, height: `${star.size}px`, animationDelay: star.delay }}></div> ))}
@@ -1732,6 +2230,9 @@ const App = () => {
       <div ref={mountRef} className={`w-full h-full touch-none relative z-10 ${gameState.startsWith('minigame') || gameState === 'game_selection' ? 'hidden' : ''}`} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp} style={{ cursor: stateRef.current.isDraggingView ? 'grabbing' : (activeFurniture ? 'grab' : 'default') }} />
 
       {/* 미니게임 라우팅 */}
+      {gameState === 'playing' && authMode === 'google' && (
+        <AccountPerformanceMonitor user={user} rooms={rooms} renderSampleRef={renderSampleRef} />
+      )}
       {gameState === 'game_selection' && ( <GameSelection onSelect={(game) => setGameState(game)} onBack={() => setGameState('playing')} /> )}
       {gameState === 'minigame_match3' && ( <Match3Game onComplete={(earned) => { setCredits(c => c + earned); setGameState('playing'); }} /> )}
       {gameState === 'minigame_pixel_puzzle' && ( <PixelPuzzleGame onComplete={(earned) => { setCredits(c => c + earned); setGameState('playing'); }} /> )}
@@ -1749,12 +2250,12 @@ const App = () => {
                 </span>
             </button>
             <div className="h-6 w-px shrink-0 bg-slate-400/20" />
-            <MusicPlayer playerRef={audioRef} />
-            {gameState === 'playing' && ( <button onClick={() => { stateRef.current.targetRotation = 0; stateRef.current.targetZoom = 1.2; }} className="w-10 h-10 shrink-0 flex items-center justify-center rounded-full bg-white/5 text-slate-500 hover:text-indigo-400 transition-colors"><RotateCcw size={20}/></button> )}
+            <MusicPlayer playerRef={audioRef} isNight={isNight} />
+            {gameState === 'playing' && ( <button onClick={() => { stateRef.current.targetRotation = 0; stateRef.current.targetZoom = 1.2; }} aria-label="카메라 각도와 확대 초기화" className="-ml-1 h-10 w-8 shrink-0 flex items-center justify-center rounded-full bg-white/5 text-slate-500 hover:text-indigo-400 transition-colors"><RotateCcw size={20}/></button> )}
             
             {/* 클라우드 저장 상태 표시기 (구글 로그인 시에만 표시) */}
             {gameState === 'playing' && authMode === 'google' && (
-                <div className="flex items-center justify-center w-9 h-9 shrink-0 ml-1 mr-1 group relative">
+                <div className="group relative -ml-1 flex h-9 w-7 shrink-0 items-center justify-center">
                     {saveStatus === 'saving' && <CloudUpload size={18} className="text-indigo-400 animate-pulse" />}
                     {saveStatus === 'saved' && <CheckCircle2 size={18} className="text-emerald-500" />}
                     {saveStatus === 'error' && <Cloud size={18} className="text-rose-500" />}
@@ -1909,18 +2410,18 @@ const App = () => {
       {tutorialState !== 'closed' && gameState === 'playing' && (
         <div className="pointer-events-auto absolute inset-0 z-[150] flex items-center justify-center">
           <div aria-hidden="true" className={`absolute inset-0 bg-slate-950/25 transition-opacity duration-500 ease-out ${tutorialState === 'closing' ? 'opacity-0' : 'backdrop-enter'}`} />
-          <div className={`relative mx-4 w-full max-w-md rounded-[2rem] border p-6 backdrop-blur-[14px] transition-all duration-500 ${isNight ? 'border-white/20 bg-slate-900/60 shadow-[inset_0_1px_0_#ffffff20,0_20px_50px_#02061766]' : 'border-white/70 bg-white/65 shadow-[inset_0_1px_0_#ffffff99,0_20px_50px_#0f172a38]'} ${tutorialState === 'closing' ? 'scale-90 opacity-0 translate-y-8' : 'tutorial-enter'}`}>
-            <div className="flex justify-between items-center mb-6">
+          <div className={`relative mx-4 w-full max-w-sm max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl border p-4 backdrop-blur-[14px] transition-all duration-500 ${isNight ? 'border-white/20 bg-slate-900/60 shadow-[inset_0_1px_0_#ffffff20,0_20px_50px_#02061766]' : 'border-white/70 bg-white/65 shadow-[inset_0_1px_0_#ffffff99,0_20px_50px_#0f172a38]'} ${tutorialState === 'closing' ? 'scale-90 opacity-0 translate-y-8' : 'tutorial-enter'}`}>
+            <div className="flex justify-between items-center mb-3">
               <h2 className={`text-xl font-black font-noto flex items-center gap-2 ${isNight ? 'text-white!' : 'text-black!'}`}><Info size={24} /> 튜토리얼을 확인하세요!</h2>
               <button onClick={handleCloseTutorial} className={`p-2 rounded-full transition-colors ${isNight ? 'bg-white/10 hover:bg-white/20 text-white/70' : 'bg-slate-100 hover:bg-slate-200 text-slate-600'}`}><X size={18} /></button>
             </div>
-            <div className={`space-y-5 text-left text-sm leading-relaxed font-noto ${isNight ? 'text-slate-300' : 'text-slate-700'}`}>
-              <div className="flex items-start gap-4"><div className={`p-2.5 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-amber-400/20 text-amber-400' : 'bg-amber-100 text-amber-600'}`}><Moon size={20} /></div><div><strong className={`mb-1 block text-lg font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>낮/밤 테마 변경</strong> 왼쪽 위 토글을 눌러보세요. 밤이 되면 램프에 예쁜 불이 들어와요!</div></div>
-              <div className="flex items-start gap-4"><div className={`p-2.5 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-rose-400/20 text-rose-400' : 'bg-rose-100 text-rose-600'}`}><Hammer size={20} /></div><div><strong className={`mb-1 block text-lg font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>편집 & 가구 배치</strong> 아래 망치 버튼을 눌러 편집 모드를 켜고, 룸을 증축하거나 다양한 가구를 배치하세요.</div></div>
-              <div className="flex items-start gap-4"><div className={`p-2.5 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-indigo-400/20 text-indigo-400' : 'bg-indigo-100 text-indigo-600'}`}><Palette size={20} /></div><div><strong className={`mb-1 block text-lg font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>컬러 & 방향 전환</strong> 가구를 놓기 전, 오른쪽 패널에서 색상과 바꿀 수 있어요.</div></div>
-              <div className="flex items-start gap-4"><div className={`p-2.5 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-emerald-400/20 text-emerald-400' : 'bg-emerald-100 text-emerald-600'}`}><Briefcase size={20} /></div><div><strong className={`mb-1 block text-lg font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>가구값 벌기 (파트타임)</strong> 서류가방 아이콘을 눌러 미니게임을 하고 크레딧을 버세요!</div></div>
+            <div className={`space-y-3 text-left text-sm leading-relaxed font-noto ${isNight ? 'text-slate-300' : 'text-slate-700'}`}>
+              <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-amber-400/20 text-amber-400' : 'bg-amber-100 text-amber-600'}`}><Moon size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>낮/밤 테마 변경</strong> 왼쪽 위 토글을 눌러보세요. 밤이 되면 램프에 예쁜 불이 들어와요!</div></div>
+              <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-rose-400/20 text-rose-400' : 'bg-rose-100 text-rose-600'}`}><Hammer size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>편집 & 가구 배치</strong> 아래 망치 버튼을 눌러 편집 모드를 켜고, 룸을 증축하거나 다양한 가구를 배치하세요.</div></div>
+              <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-indigo-400/20 text-indigo-400' : 'bg-indigo-100 text-indigo-600'}`}><Palette size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>컬러 & 방향 전환</strong> 가구를 놓기 전, 오른쪽 패널에서 색상과 바꿀 수 있어요.</div></div>
+              <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-emerald-400/20 text-emerald-400' : 'bg-emerald-100 text-emerald-600'}`}><Briefcase size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>가구값 벌기 (파트타임)</strong> 서류가방 아이콘을 눌러 미니게임을 하고 크레딧을 버세요!</div></div>
             </div>
-            <label className={`mt-6 flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-bold font-noto transition-colors ${isNight ? 'bg-white/5 text-slate-200' : 'bg-slate-50 text-slate-700'}`}>
+            <label className={`mt-4 flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-bold font-noto transition-colors ${isNight ? 'bg-white/5 text-slate-200' : 'bg-slate-50 text-slate-700'}`}>
               <input
                 type="checkbox"
                 checked={dontShowTutorialForWeek}
@@ -1929,14 +2430,14 @@ const App = () => {
               />
               <span>7일간 보지 않기</span>
             </label>
-            <button onClick={handleCloseTutorial} className={`mt-4 w-full px-4 py-3.5 text-left text-white font-bold rounded-xl transition-all shadow-lg font-noto tracking-wide active:scale-95 ${isNight ? 'bg-indigo-500 hover:bg-indigo-400 shadow-indigo-500/30' : 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-600/30'}`}>확인했어요!</button>
+            <button onClick={handleCloseTutorial} className={`mt-2 w-full px-4 py-2.5 text-left text-white font-bold rounded-xl transition-all shadow-lg font-noto tracking-wide active:scale-95 ${isNight ? 'bg-indigo-500 hover:bg-indigo-400 shadow-indigo-500/30' : 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-600/30'}`}>확인했어요!</button>
           </div>
         </div>
       )}
 
       {/* 무린이 말풍선 */}
       {murinChat && !isEditMode && gameState === 'playing' && (
-        <div className="pointer-events-none absolute z-50 w-max max-w-[min(20rem,calc(100vw-2rem))]" style={{ left: murinScreenPos.x, top: murinScreenPos.y, transform: 'translate(-50%, -100%)' }}>
+        <div ref={murinBubbleRef} className="pointer-events-none invisible absolute top-0 left-0 z-50 w-max max-w-[min(20rem,calc(100vw-2rem))]">
           <div className={`rounded-2xl border px-5 py-2 backdrop-blur-[8px] animate-in zoom-in duration-300 ${isNight ? 'border-indigo-100/40 bg-indigo-950/30 text-white [text-shadow:0_1px_3px_#0f172a] shadow-[inset_0_1px_0_#ffffff30,0_4px_12px_#0f172a25]' : 'border-white/70 bg-white/25 text-slate-900 shadow-[inset_0_1px_0_#ffffff80,0_4px_12px_#3341551a]'}`}>
             <p className="whitespace-pre-wrap font-noto text-xs font-bold">{murinChat}</p>
           </div>
@@ -1948,7 +2449,7 @@ const App = () => {
         <div className="absolute inset-0 z-40 pointer-events-none max-w-[1280px] mx-auto">
             
             {previewPos && !activeFurniture && (
-                <div className="absolute top-1/2 -translate-y-1/2 right-4 sm:right-6 lg:right-8 z-[60] pointer-events-auto" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
+                <div className="absolute top-1/2 -translate-y-1/2 right-4 sm:right-6 z-[60] pointer-events-auto" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
                     <div className={`w-[220px] rounded-2xl border p-4 shadow-2xl backdrop-blur-xl animate-in slide-in-from-right-4 ${isNight ? 'bg-slate-900/90 border-indigo-400/30 text-white' : 'bg-white/95 border-indigo-200 text-slate-800'}`}>
                         <div className="mb-3 flex items-center gap-2">
                             <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${isNight ? 'bg-indigo-500/20 text-indigo-300' : 'bg-indigo-100 text-indigo-600'}`}><AppWindow size={18} /></div>
@@ -1965,7 +2466,7 @@ const App = () => {
             )}
             {/* 가구 편집 메뉴 */}
             {activeFurniture && (
-                <div className="absolute top-1/2 -translate-y-1/2 right-4 sm:right-6 lg:right-8 z-[60] flex flex-col items-end gap-2 pointer-events-none" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
+                <div className="absolute top-1/2 -translate-y-1/2 right-4 sm:right-6 z-[60] flex flex-col items-end gap-2 pointer-events-none" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
                     <div className={`pointer-events-auto transition-all duration-300 origin-bottom-right ${isColorPickerOpen ? 'scale-100 opacity-100 mb-2' : 'scale-50 opacity-0 h-0 overflow-hidden mb-0'}`}>
                         <div className={`grid grid-cols-6 gap-2 p-3 backdrop-blur-xl rounded-2xl border shadow-2xl place-items-center w-[200px] sm:w-[240px] ${isNight ? 'bg-slate-900/90 border-white/20' : 'bg-white/90 border-slate-200'}`}>
                             {VIVID_PASTELS.map(c => ( <button key={c} onClick={() => setActiveColor(c)} className={`w-6 h-6 rounded-full flex-shrink-0 border-[2px] transition-all shadow-inner ${activeColor === c ? 'border-white scale-125 shadow-lg' : 'border-transparent opacity-50 hover:opacity-100'}`} style={{ backgroundColor: c }} /> ))}
@@ -2015,7 +2516,7 @@ const App = () => {
                 style={{ transform: `translateY(-${isEditMode ? (previewPos ? 80 : isFurnitureMenuOpen ? 240 : 80) : 24}px)`, bottom: 0 }}
                 onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
                 <button onClick={toggleEditMode} className={`group relative flex items-center justify-center w-12 h-12 rounded-full transition-all duration-300 shadow-2xl border-2 ${isEditMode ? 'bg-rose-500 border-white text-white scale-110' : `${bgColor} border ${borderColor} ${isNight ? 'text-indigo-400' : 'text-indigo-500'} backdrop-blur-xl hover:bg-indigo-500 hover:text-white ${transitionClass}`}`}>
-                    {isEditMode ? <Hammer size={24}/> : <Eye size={24}/>}
+                    {isEditMode ? <Eye size={24}/> : <Hammer size={24}/>}
                 </button>
                 
                 {!isEditMode && ( 

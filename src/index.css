@@ -17,7 +17,7 @@
   --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, Consolas, monospace;
 
-  font: 18px/145% var(--sans);
+  font: 16px/145% var(--sans);
   letter-spacing: 0.18px;
   color-scheme: light dark;
   color: var(--text);
@@ -27,9 +27,6 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -56,6 +53,42 @@ body {
   margin: 0;
 }
 
+.music-volume {
+  appearance: none;
+  background: transparent;
+  --volume-fill: #6366f1;
+  --volume-gradient: linear-gradient(to right, var(--volume-fill) var(--volume-level), var(--volume-track) var(--volume-level));
+}
+
+.music-volume::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--volume-gradient);
+}
+
+.music-volume::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--volume-gradient);
+}
+
+.music-volume::-webkit-slider-thumb {
+  appearance: none;
+  width: 9px;
+  height: 9px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: var(--volume-fill);
+}
+
+.music-volume::-moz-range-thumb {
+  width: 9px;
+  height: 9px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--volume-fill);
+}
+
 #root {
   width: 1126px;
   max-width: 100%;
@@ -76,22 +109,15 @@ h2 {
 }
 
 h1 {
-  font-size: 56px;
+  font-size: 36px;
   letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
-  }
+  margin: 20px 0;
 }
 h2 {
-  font-size: 24px;
+  font-size: 20px;
   line-height: 118%;
   letter-spacing: -0.24px;
   margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
 }
 p {
   margin: 0;

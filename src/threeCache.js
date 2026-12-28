@@ -5,6 +5,8 @@ const geoCache = {};
 const matCache = {};
 const cachedResources = new WeakSet();
 
+export const retainGeometry = (geometry) => cachedResources.add(geometry);
+
 export const getCachedTexture = (type) => {
   if (textureCache[type]) return textureCache[type];
 
@@ -122,6 +124,7 @@ export const disposeThreeObject = (obj) => {
 
   try {
     obj.traverse((child) => {
+      delete child.userData.glbModelUrl;
       if (!child.isMesh && !child.isSprite) return;
 
       if (
