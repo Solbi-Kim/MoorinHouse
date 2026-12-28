@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Moorin's Cube House</title>
+  <path fill="#5754cc" d="M32 2 58 17V47L32 62 6 47V17Z"/>
+  <path fill="#70caff" d="M6 17 32 32V62L6 47Z"/>
+  <path fill="#dcf6ff" d="M32 2 58 17 32 32 6 17Z"/>
+  <path fill="none" stroke="#323485" stroke-width="3" stroke-linejoin="round" d="M32 2 58 17V47L32 62 6 47V17Z"/>
+</svg>

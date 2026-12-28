@@ -4,10 +4,8 @@ import {
   Briefcase,
   CheckCircle2,
   Clock,
-  LayoutGrid,
   Move,
   Package,
-  Play,
   RotateCcw,
   RotateCw,
   Star,
@@ -1101,6 +1099,49 @@ const PixelPuzzleGame = ({ onComplete }) => {
 };
 
 // --- [미니게임 3: 중력 테트리스 (블럭 쌓기)] ---
+// Matter computes the mass-weighted center of the combined rectangular parts.
+const LANDING_STEPS = 18;
+const applyLandingBalance = (engine, unit, frame) => {
+    const supports = new Map();
+    for (const pair of engine.pairs.list) {
+        if (!pair.isActive || pair.isSensor) continue;
+        const { normal, bodyA, bodyB, supports: contacts } = pair.collision;
+        if (Math.abs(normal.y) < 0.8) continue;
+        const upper = normal.y < 0 ? bodyA : bodyB;
+        const lower = upper === bodyA ? bodyB : bodyA;
+        const block = upper.parent;
+        if (!block.plugin.isGameBlock || block.isSleeping || frame >= block.plugin.balanceUntil) continue;
+        block.plugin.balanceUntil ??= frame + LANDING_STEPS;
+
+        // Treat nearly level faces as a span even if the solver reports one corner.
+        const span = supports.get(block) ?? { left: Infinity, right: -Infinity };
+        const level = part => Math.abs(Math.sin(2 * part.angle)) < 0.05;
+        if (level(upper) && level(lower)) {
+            span.left = Math.min(span.left, Math.max(upper.bounds.min.x, lower.bounds.min.x));
+            span.right = Math.max(span.right, Math.min(upper.bounds.max.x, lower.bounds.max.x));
+        } else {
+            for (const contact of contacts) {
+                span.left = Math.min(span.left, contact.x);
+                span.right = Math.max(span.right, contact.x);
+            }
+        }
+        supports.set(block, span);
+    }
+
+    for (const [block, { left, right }] of supports) {
+        const remaining = block.plugin.balanceUntil - frame;
+        if (right < left || Math.abs(block.angularVelocity) > 0.04) continue;
+        const offset = block.position.x - (left + right) / 2;
+        const halfSpan = Math.max((right - left) / 2, unit * 0.2);
+        // Leave the middle half alone. Near the edge, shift the effective load
+        // outward by up to a small fraction of a cell during the landing only.
+        const risk = Math.min(1, Math.max(0, Math.abs(offset) / halfSpan * 2 - 1));
+        const weight = block.mass * engine.gravity.y * engine.gravity.scale;
+        block.torque += Math.sign(offset) * weight * unit * 0.22 * risk ** 2 * (remaining / LANDING_STEPS);
+    }
+};
+
+
 const GravityTetrisGame = ({ onComplete }) => {
     const containerRef = useRef(null);
     const engineRef = useRef(null);
@@ -1535,6 +1576,7 @@ const GravityTetrisGame = ({ onComplete }) => {
 
         Events.on(engine, 'afterUpdate', () => {
             if (isGameOverRef.current) return;
+            applyLandingBalance(engine, UNIT, frame);
             frame += 1;
             const blocks = getGameBlocks();
             const height = calculateHeight(blocks);
@@ -1711,53 +1753,62 @@ const GravityTetrisGame = ({ onComplete }) => {
 };
 
 // --- [파트타임 선택 화면 컴포넌트] ---
+const miniGames = [
+  { id: 'minigame_match3', name: '과일 맞추기 (매치3)', icon: <span className="text-3xl">🍎</span>, tone: 'bg-indigo-500/20 hover:border-indigo-400' },
+  { id: 'minigame_pixel_puzzle', name: 'Pixel Puzzle', icon: <Package size={30} />, tone: 'bg-amber-500/20 text-amber-400 hover:border-amber-400' },
+  { id: 'minigame_gravity_tetris', name: '중력 테트리스', icon: <Move size={30} />, tone: 'bg-blue-500/20 text-blue-400 hover:border-blue-400' },
+];
+
 const GameSelection = ({ onSelect, onBack }) => {
-    return (
-        <div className="absolute inset-0 z-[300] bg-slate-900 flex flex-col pointer-events-auto overflow-y-auto animate-in slide-in-from-bottom-[100%] duration-500 ease-[cubic-bezier(0.32,0.72,0,1)]">
-            <div className="p-6 sm:p-10 max-w-6xl w-full mx-auto">
-                <button onClick={onBack} className="flex items-center gap-2 text-slate-400 hover:text-white transition-colors mb-8 font-noto font-bold">
-                    <ArrowLeft size={20} /> 돌아가기
-                </button>
-                <h1 className="text-4xl font-black text-white font-noto mb-2 flex items-center gap-3"><Briefcase className="text-amber-400" size={36} /> 무린이 파트타임</h1>
-                <p className="text-slate-400 font-noto mb-10">미니게임을 플레이하고 가구를 살 수 있는 크레딧을 모아보세요!</p>
-                
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {/* 게임 1: 매치 3 */}
-                    <div className="group relative bg-slate-800 rounded-3xl p-6 border border-white/10 hover:border-indigo-500/50 transition-all duration-300 overflow-hidden cursor-pointer hover:-translate-y-1 hover:shadow-[0_10px_40px_-10px_rgba(99,102,241,0.3)]" onClick={() => onSelect('minigame_match3')}>
-                        <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:opacity-20 group-hover:scale-110 transition-all duration-500"><LayoutGrid size={120} /></div>
-                        <div className="relative z-10">
-                            <div className="w-14 h-14 rounded-2xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center mb-6"><span className="text-3xl">🍎</span></div>
-                            <h3 className="text-2xl font-bold text-white font-noto mb-2">과일 맞추기 (매치3)</h3>
-                            <p className="text-slate-400 font-noto text-sm mb-8 line-clamp-2">같은 과일을 3개 이상 맞춰 팡팡 터뜨려보세요! 60초 안에 높은 점수를 낼수록 많은 크레딧을 벌 수 있어요.</p>
-                            <button className="flex items-center gap-2 text-indigo-400 font-bold font-noto group-hover:text-indigo-300">파트타임 시작하기 <Play size={16} className="fill-current" /></button>
-                        </div>
-                    </div>
-                    
-                    {/* 게임 2: Pixel Puzzle */}
-                    <div className="group relative bg-slate-800 rounded-3xl p-6 border border-white/10 hover:border-amber-500/50 transition-all duration-300 overflow-hidden cursor-pointer hover:-translate-y-1 hover:shadow-[0_10px_40px_-10px_rgba(245,158,11,0.3)]" onClick={() => onSelect('minigame_pixel_puzzle')}>
-                        <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:opacity-20 group-hover:scale-110 transition-all duration-500"><Package size={120} /></div>
-                        <div className="relative z-10">
-                            <div className="w-14 h-14 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center mb-6"><Package size={28} /></div>
-                            <h3 className="text-2xl font-bold text-white font-noto mb-2">Pixel Puzzle</h3>
-                            <p className="text-slate-400 font-noto text-sm mb-8 line-clamp-2">픽셀 실루엣에 블록을 맞춰보세요! 퍼즐 하나를 빨리 완성할수록 더 많은 크레딧을 벌어요.</p>
-                            <button className="flex items-center gap-2 text-amber-400 font-bold font-noto group-hover:text-amber-300">파트타임 시작하기 <Play size={16} className="fill-current" /></button>
-                        </div>
-                    </div>
+  const [tip, setTip] = useState(null);
+  const touchStart = useRef(null);
 
-                    {/* 게임 3: 블록 쌓기 (테트리스 복구) */}
-                    <div className="group relative bg-slate-800 rounded-3xl p-6 border border-white/10 hover:border-blue-500/50 transition-all duration-300 overflow-hidden cursor-pointer hover:-translate-y-1 hover:shadow-[0_10px_40px_-10px_rgba(59,130,246,0.3)]" onClick={() => onSelect('minigame_gravity_tetris')}>
-                        <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:opacity-20 group-hover:scale-110 transition-all duration-500"><Package size={120} /></div>
-                        <div className="relative z-10">
-                            <div className="w-14 h-14 rounded-2xl bg-blue-500/20 text-blue-400 flex items-center justify-center mb-6"><Move size={28} /></div>
-                            <h3 className="text-2xl font-bold text-white font-noto mb-2">중력 테트리스</h3>
-                            <p className="text-slate-400 font-noto text-sm mb-8 line-clamp-2">좁은 받침대 위에 테트리스 블록을 떨어뜨려 균형 있게 쌓아보세요. 무너지기 전 마지막 안정 높이가 점수가 됩니다.</p>
-                            <button className="flex items-center gap-2 text-blue-400 font-bold font-noto group-hover:text-blue-300">파트타임 시작하기 <Play size={16} className="fill-current" /></button>
-                        </div>
-                    </div>
-                </div>
-            </div>
+  const showName = (button, name) => {
+    const rect = button.getBoundingClientRect();
+    const below = rect.top < 48;
+    setTip({
+      name,
+      left: Math.max(88, Math.min(window.innerWidth - 88, rect.left + rect.width / 2)),
+      top: below ? rect.bottom + 8 : rect.top - 40,
+    });
+  };
+
+  return (
+    <div className="absolute inset-0 z-[300] overflow-y-auto overscroll-contain bg-slate-900 text-white font-noto"
+      onScroll={() => setTip(null)} onKeyDown={e => { if (e.key === 'Escape') setTip(null); }}>
+      <div className="mx-auto max-w-5xl px-5 sm:px-10" style={{ paddingTop: 'max(16px, env(safe-area-inset-top))', paddingBottom: 'max(32px, env(safe-area-inset-bottom))' }}>
+        <button onClick={onBack} className="flex min-h-11 items-center gap-2 text-sm font-bold text-slate-400 hover:text-white">
+          <ArrowLeft size={18} /> 돌아가기
+        </button>
+        <div className="mt-5 flex items-center gap-3 text-xl font-black sm:text-2xl" role="heading" aria-level="1">
+          <Briefcase className="text-amber-400" size={25} /> 무린이 파트타임
         </div>
-    );
-}
-
+        <div className="mt-7 grid grid-cols-[repeat(auto-fill,64px)] gap-3 sm:grid-cols-[repeat(auto-fill,72px)] sm:gap-4">
+          {miniGames.map(game => (
+            <button key={game.id} aria-label={game.name}
+              className={`grid aspect-square w-full touch-manipulation cursor-pointer place-items-center rounded-2xl border border-white/10 transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white active:scale-95 ${game.tone}`}
+              onPointerEnter={e => { if (e.pointerType !== 'touch') showName(e.currentTarget, game.name); }}
+              onPointerLeave={() => setTip(null)}
+              onFocus={e => { if (e.target.matches(':focus-visible')) showName(e.currentTarget, game.name); }}
+              onBlur={() => setTip(null)}
+              onPointerDown={e => {
+                touchStart.current = e.pointerType === 'touch' ? performance.now() : null;
+                if (e.pointerType === 'touch') showName(e.currentTarget, game.name);
+              }}
+              onPointerCancel={() => { touchStart.current = null; setTip(null); }}
+              onClick={e => {
+                const held = touchStart.current !== null && performance.now() - touchStart.current >= 400;
+                touchStart.current = null;
+                if (!held || e.detail === 0) onSelect(game.id);
+              }}>
+              {game.icon}
+            </button>
+          ))}
+        </div>
+      </div>
+      {tip && <span aria-hidden="true" className="pointer-events-none fixed z-10 flex h-8 max-w-[168px] -translate-x-1/2 items-center whitespace-nowrap rounded-lg bg-white px-3 text-xs font-bold text-slate-900 shadow-lg"
+        style={{ left: tip.left, top: tip.top }}>{tip.name}</span>}
+    </div>
+  );
+};
 export { GameSelection, GravityTetrisGame, Match3Game, PixelPuzzleGame };

@@ -108,7 +108,7 @@ function PerformanceMonitor({ renderSampleRef, rooms }) {
       const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
       const start = performance.now();
       try {
-        const response = await fetch(`${import.meta.env.BASE_URL}favicon.svg`, {
+        const response = await fetch(`${import.meta.env.BASE_URL}cube-house.svg`, {
           method: 'HEAD', cache: 'no-store', signal: controller.signal,
         });
         if (!stopped) setHttpMs(response.ok ? Math.round(performance.now() - start) : null);

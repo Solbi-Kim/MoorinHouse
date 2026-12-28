@@ -1,6 +1,6 @@
 # Stair GLB Models
 
-Replace these files to edit stair models without changing React code:
+Replace these files in `public/models/furniture/` to edit stair models without changing React code:
 
 - `stair_1.glb`
 - `stair_2.glb`

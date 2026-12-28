@@ -209,7 +209,7 @@ const getStairWallSnapPose = (id, wallSide) => {
 const findFurnitureModelInfo = (typeId) => {
   const item = FURNITURE_CATEGORIES.flatMap(category => category.items).find(entry => entry.typeId === typeId);
   if (!item) return null;
-  return item.modelUrl ? item : { ...item, modelUrl: `${import.meta.env.BASE_URL}models/furniture/${typeId}.glb` };
+  return { ...item, modelUrl: `${import.meta.env.BASE_URL}models/furniture/${typeId}.glb` };
 };
 
 const loadGlbModel = (url) => {
@@ -2277,7 +2277,7 @@ const App = () => {
             </div>
             <div className={`w-8 sm:w-16 h-[1px] transition-all duration-1000 ease-out ${isFontReady ? 'opacity-100 scale-x-100' : 'opacity-0 scale-x-0'} ${isNight ? 'bg-[#373bad]' : 'bg-white shadow-sm'}`} style={{ transformOrigin: 'center' }}></div>
           </div>
-          <h1 className={`flex text-5xl sm:text-6xl md:text-7xl leading-none tracking-wider font-bebas font-normal transition-colors duration-1000 ${isNight ? 'text-[#373bad]' : 'text-white drop-shadow-lg'}`}>
+          <h1 className={`house-title flex leading-none font-bebas font-normal transition-colors duration-1000 ${isNight ? 'text-[#373bad]' : 'text-white drop-shadow-lg'}`}>
               {"Cube House".split('').map((char, index) => ( <span key={index} className={`inline-block transition-all duration-[1200ms] ease-out ${isFontReady ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8 scale-95'}`} style={{ transitionDelay: `${400 + index * 60}ms` }}>{char === ' ' ? '\u00A0' : char}</span> ))}
           </h1>
           <div className={`mt-6 text-sm tracking-[0.2em] font-bebas transition-all duration-1000 ${isFontReady ? 'opacity-60 animate-pulse' : 'opacity-0'} ${isNight ? 'text-[#373bad]' : 'text-white'}`}>

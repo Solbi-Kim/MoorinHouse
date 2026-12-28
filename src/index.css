@@ -228,3 +228,9 @@ code {
   .house-screen[data-edit=true] .house-palette { left: 30%; }
   .house-screen .house-tools:has(.music-box[data-open=true]) { z-index: 251; }
 }
+
+h1.house-title {
+  font-size: min(72px, 22vw);
+  letter-spacing: -0.046667em;
+  flex-shrink: 0;
+}
