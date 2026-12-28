@@ -137,3 +137,95 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+.mobile-hint, .mobile-controls, .music-toggle { display: none; }
+
+@media (pointer: coarse) {
+  .house-screen {
+    --top: max(8px, env(safe-area-inset-top));
+    --base: max(10px, env(safe-area-inset-bottom));
+    --left: max(12px, env(safe-area-inset-left));
+    --right: max(12px, env(safe-area-inset-right));
+    height: 100svh;
+    height: 100dvh;
+  }
+  .pc-controls { display: none; }
+  .mobile-hint { display: inline; }
+  .house-screen .tutorial-enter { max-height: 90dvh; overflow-y: auto; }
+  .house-tools:has(.music-box[data-open=true]) > div > :not(.music-box) { display: none; }
+  .house-tools .music-box .music-volume { width: 56px; }
+  .house-tools .music-box > div:not([aria-hidden=true]) { max-width: 64px; }
+  .house-screen aside[aria-label="성능 측정"] button[aria-expanded=false] { gap: 5px; padding-inline: 6px; }
+  .house-account {
+    top: var(--top); left: var(--left); right: var(--right);
+    flex-direction: row; align-items: center; justify-content: space-between;
+  }
+  .house-account button {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    background: #1e305b80; height: 44px; padding: 0 14px;
+  }
+  .house-coins { height: 40px; gap: 6px; flex-shrink: 0; margin-left: auto; padding: 0 12px 0 5px; }
+  .house-coins > div:first-child { width: 30px; height: 30px; }
+  .house-coins span:first-child, .house-tools button[aria-label^="카메라"] { display: none; }
+  .house-tools { top: var(--top); left: var(--left); }
+  [data-playing=true] .house-tools { top: calc(var(--top) + 50px); }
+  .house-tools > div { padding: 0 4px; gap: 2px; height: 46px; }
+  .house-tools button[aria-label^="낮"] { width: 44px; height: 44px; background: none; }
+  .house-tools button[aria-label^="낮"] > span:first-child { display: none; }
+  .house-tools button[aria-label^="낮"] .grid-cols-2 { grid-template-columns: 1fr; }
+  .house-tools button[aria-label^="낮"] .text-slate-400 { display: none; }
+  .house-tools button[aria-label^="낮"] .text-white { color: #6366f1; }
+  .house-tools button[aria-label^="낮"] svg { width: 21px; height: 21px; }
+  .music-toggle { display: grid; place-items: center; width: 44px; height: 44px; color: #818cf8; }
+  [data-open=false].music-box > :is(button:not(.music-toggle),div) { display: none; }
+  .music-box .music-volume { height: 40px; }
+  .house-screen aside[aria-label="성능 측정"] {
+    top: calc(var(--top) + 50px); bottom: auto !important; right: var(--right) !important;
+    max-height: 65dvh; overflow: auto;
+  }
+  .house-screen:has(.music-box[data-open=true]), .house-screen[data-edit=true] {
+    aside[aria-label="성능 측정"] { display: none; }
+  }
+  .mobile-controls { display: contents; --ink: #36416a; --glass: #ffffffea; }
+  .mobile-controls[data-night=true] { --ink: #eef2ff; --glass: #17213df2; }
+  .game-dock, .move-pad, .jump-key {
+    position: absolute; z-index: 51; pointer-events: auto; touch-action: none;
+    background: var(--glass); color: var(--ink); border: 1px solid #ffffff50;
+    box-shadow: 0 5px 22px #16295424; border-radius: 24px;
+  }
+  .game-dock {
+    bottom: var(--base); left: var(--left); right: var(--right); margin: auto;
+    max-width: 410px; display: flex; padding: 4px;
+  }
+  .mobile-controls button { display: flex; align-items: center; justify-content: center; flex-direction: column; font: 700 11px/1.3 system-ui; gap: 3px; }
+  .game-dock button { flex: 1; height: 48px; border-radius: 19px; }
+  .game-dock [aria-pressed=true], .mobile-controls button:active { background: #6366f1; color: white; }
+  .move-pad, .jump-key { bottom: calc(var(--base) + 72px); }
+  .move-pad { left: var(--left); display: grid; grid-template-columns: repeat(3, 44px); grid-auto-rows: 44px; padding: 4px; }
+  .move-pad button { border-radius: 16px; }
+  .move-pad button:first-child { grid-column: 2; }
+  .move-pad button:nth-child(2) { grid-column: 1; }
+  .jump-key { right: var(--right); width: 64px; height: 64px; background: #6059ed; color: white; border-radius: 50%; }
+  [data-edit=true] .game-dock { left: auto; width: 84px; bottom: auto; top: calc(var(--top) + 50px); padding: 0; }
+  .house-sheet > div { padding: 0 var(--right) var(--base) var(--left); }
+  .house-sheet .flex-col { max-height: 34dvh; }
+  .house-sheet .overflow-x-auto { flex-shrink: 0; padding-block: 6px; }
+  .house-sheet .overflow-hidden > div { overflow-y: auto; }
+  .house-palette { top: calc(var(--top) + 104px); }
+  .house-palette .overflow-x-auto { padding: 7px; }
+  .edit-actions { right: var(--right); max-height: 42dvh; overflow-y: auto; }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
+  .house-account { left: 36%; }
+  [data-playing=true] .house-tools { top: var(--top); }
+  [data-edit=true] .game-dock { left: var(--left); right: auto; top: calc(var(--top) + 48px); }
+  .house-palette { top: var(--top); left: 25%; right: 20%; }
+  [data-edit=true] .house-account button { visibility: hidden; }
+  .house-sheet .overflow-hidden > div { max-height: 38dvh; flex-direction: row; }
+  .house-sheet .overflow-x-auto:first-child { flex-direction: column; overflow-y: auto; touch-action: pan-y; padding: 4px; }
+  .house-sheet .overflow-x-auto:last-child { flex-shrink: 1; overflow-y: auto; }
+  .edit-actions { top: 33%; flex-direction: column-reverse; }
+  .house-screen[data-edit=true] .house-palette { left: 30%; }
+  .house-screen .house-tools:has(.music-box[data-open=true]) { z-index: 251; }
+}

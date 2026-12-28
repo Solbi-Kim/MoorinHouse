@@ -8,6 +8,7 @@ const tracks = Object.keys(files).sort((a, b) => a.localeCompare(b, 'ko', { nume
   .map(path => files[path]);
 
 export default function MusicPlayer({ playerRef, isNight }) {
+  const [open, setOpen] = useState(false);
   const audioRef = useRef(null);
   const trackIndex = useRef(0);
   const [muted, setMuted] = useState(false);
@@ -66,7 +67,10 @@ export default function MusicPlayer({ playerRef, isNight }) {
   };
 
   return (
-    <div className="flex shrink-0 items-center">
+    <div className="music-box flex shrink-0 items-center" data-open={open} onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
+      <button className="music-toggle" aria-label="음량 설정" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {isSilent ? <VolumeX size={20}/> : <Volume2 size={20}/>}
+      </button>
       <audio ref={setAudioElement} src={tracks[0]} preload="metadata"
         onEnded={playNext}
         onError={() => setError(true)} />

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
-  Sun, Moon, RotateCcw, Check, X, RotateCw,
+  UserRound,   Sun, Moon, RotateCcw, Check, X, RotateCw,
   ChevronUp, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
   Gamepad2, Armchair, Bed, Sofa, Monitor, Leaf, Lamp as LampIcon,
   Hammer, Eye, Coins, Tv, Image as ImageIcon, AppWindow, Trash2, Palette,
@@ -1850,11 +1850,7 @@ const App = () => {
       if (key === ' ') {
         if (event.target instanceof HTMLElement && event.target.closest('button, input, select, textarea, [contenteditable="true"]')) return;
         event.preventDefault();
-        if (!event.repeat && !game.isEditMode && !game.isMovingThroughDoor && game.isMurinSpawned
-            && game.murinJumpStartedAt === null) {
-          game.murinJumpStartedAt = performance.now();
-          game.murinJumpCelebration = false;
-        }
+        if (!event.repeat) jump(game);
         return;
       }
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd'].includes(key)) event.preventDefault();
@@ -1879,9 +1875,9 @@ const App = () => {
     const handleTouchStart = (e) => { if (stateRef.current.gameState !== 'playing') return; if (e.touches.length >= 2) { initialPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); stateRef.current.isDraggingView = false; } };
     const handleTouchMove = (e) => { if (stateRef.current.gameState !== 'playing') return; if (e.touches.length >= 2 && initialPinchDist !== null) { e.preventDefault(); const currentDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); const delta = initialPinchDist - currentDist; stateRef.current.targetZoom = THREE.MathUtils.clamp(stateRef.current.targetZoom - delta * 0.015, 0.4, 4.0); initialPinchDist = currentDist; } };
     const handleTouchEnd = (e) => { if (e.touches.length < 2) initialPinchDist = null; };
-    const handleResize = () => { if (!container || !camera || !renderer) return; const w = viewportWidth = container.clientWidth; const h = viewportHeight = container.clientHeight; const newAspect = w / h; camera.left = -d * newAspect; camera.right = d * newAspect; camera.top = d; camera.bottom = -d; camera.updateProjectionMatrix(); renderer.setSize(w, h); };
-    container.addEventListener('wheel', handleWheel, { passive: false }); container.addEventListener('touchstart', handleTouchStart, { passive: false }); container.addEventListener('touchmove', handleTouchMove, { passive: false }); container.addEventListener('touchmove', handleResize, { passive: true }); container.addEventListener('touchend', handleTouchEnd); window.addEventListener('keydown', handleKeyDown); window.addEventListener('keyup', handleKeyUp); window.addEventListener('resize', handleResize);
-    return () => { cancelAnimationFrame(animationId); renderer.dispose(); if (container && renderer.domElement && container.contains(renderer.domElement)) container.removeChild(renderer.domElement); container.removeEventListener('wheel', handleWheel); container.removeEventListener('touchstart', handleTouchStart); container.removeEventListener('touchmove', handleTouchMove); container.removeEventListener('touchmove', handleTouchEnd); window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); window.removeEventListener('resize', handleResize); }
+    const handleResize = () => { if (!container || !camera || !renderer) return; const w = viewportWidth = container.clientWidth; const h = viewportHeight = container.clientHeight; if (!w || !h) return; const newAspect = w / h; camera.left = -d * newAspect; camera.right = d * newAspect; camera.top = d; camera.bottom = -d; camera.updateProjectionMatrix(); renderer.setSize(w, h); };
+    container.addEventListener('wheel', handleWheel, { passive: false }); container.addEventListener('touchstart', handleTouchStart, { passive: false }); container.addEventListener('touchmove', handleTouchMove, { passive: false }); const observer = new ResizeObserver(handleResize); observer.observe(container); container.addEventListener('touchend', handleTouchEnd); window.addEventListener('keydown', handleKeyDown); window.addEventListener('keyup', handleKeyUp); window.addEventListener('resize', handleResize);
+    return () => { observer.disconnect(); cancelAnimationFrame(animationId); renderer.dispose(); if (container && renderer.domElement && container.contains(renderer.domElement)) container.removeChild(renderer.domElement); container.removeEventListener('wheel', handleWheel); container.removeEventListener('touchstart', handleTouchStart); container.removeEventListener('touchmove', handleTouchMove); container.removeEventListener('touchend', handleTouchEnd); window.removeEventListener('keydown', handleKeyDown); window.removeEventListener('keyup', handleKeyUp); window.removeEventListener('resize', handleResize); }
   }, []); 
 
   const updatePreviewPosition = (clientX, clientY) => {
@@ -2185,7 +2181,7 @@ const App = () => {
   const isMenuVisible = isEditMode && isFurnitureMenuOpen;
 
   return (
-    <div className="relative w-full h-screen overflow-hidden bg-slate-950 mx-auto select-none" 
+    <div data-playing={gameState === "playing"} data-edit={isEditMode} className="house-screen relative w-full h-screen overflow-hidden bg-slate-950 mx-auto select-none" 
          style={{ maxWidth: '1280px', userSelect: 'none', WebkitUserSelect: 'none' }}
          onContextMenu={(e) => e.preventDefault()}
          onDragStart={(e) => e.preventDefault()}>
@@ -2241,7 +2237,7 @@ const App = () => {
 
       {/* 좌상단 공통 UI (사운드/낮밤 토글 및 저장 상태) */}
       {(gameState === 'playing' || gameState === 'title' || gameState === 'transition' || gameState === 'login') && (
-        <div className="absolute top-4 left-4 z-[250] flex flex-col gap-3 pointer-events-none sm:top-7 sm:left-7">
+        <div className="house-tools absolute top-4 left-4 z-[250] flex flex-col gap-3 pointer-events-none sm:top-7 sm:left-7">
             <div className={`flex h-[52px] gap-2 px-2 ${bgColor} backdrop-blur-2xl rounded-full border ${borderColor} shadow-2xl w-fit max-w-[calc(100vw_-_2rem)] pointer-events-auto items-center ${transitionClass}`} onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()} >
             <button type="button" aria-label="낮/밤 테마 변경" className="relative h-[34px] w-[76px] shrink-0 appearance-none rounded-full bg-slate-500/10 leading-none outline-none focus:outline-none" onClick={() => setIsNight(!isNight)}>
                 <span className={`absolute left-[5px] top-1/2 h-7 w-7 -translate-y-1/2 rounded-full shadow-md transition-transform duration-500 ease-out ${!isNight ? 'translate-x-0 bg-amber-400 shadow-amber-400/30' : 'translate-x-[38px] bg-indigo-500 shadow-indigo-500/30'}`} />
@@ -2418,7 +2414,7 @@ const App = () => {
             </div>
             <div className={`space-y-3 text-left text-sm leading-relaxed font-noto ${isNight ? 'text-slate-300' : 'text-slate-700'}`}>
               <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-amber-400/20 text-amber-400' : 'bg-amber-100 text-amber-600'}`}><Moon size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>낮/밤 테마 변경</strong> 왼쪽 위 토글을 눌러보세요. 밤이 되면 램프에 예쁜 불이 들어와요!</div></div>
-              <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-rose-400/20 text-rose-400' : 'bg-rose-100 text-rose-600'}`}><Hammer size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>편집 & 가구 배치</strong> 아래 망치 버튼을 눌러 편집 모드를 켜고, 룸을 증축하거나 다양한 가구를 배치하세요.</div></div>
+              <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-rose-400/20 text-rose-400' : 'bg-rose-100 text-rose-600'}`}><Hammer size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>편집 & 가구 배치</strong> <span className="pc-controls">아래 망치 버튼</span><span className="mobile-hint">하단 꾸미기 버튼</span>을 눌러 편집 모드를 켜고, 룸을 증축하거나 다양한 가구를 배치하세요.</div></div>
               <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-indigo-400/20 text-indigo-400' : 'bg-indigo-100 text-indigo-600'}`}><Palette size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>컬러 & 방향 전환</strong> 가구를 놓기 전, 오른쪽 패널에서 색상과 바꿀 수 있어요.</div></div>
               <div className="flex items-start gap-3"><div className={`p-2 rounded-xl shrink-0 shadow-sm ${isNight ? 'bg-emerald-400/20 text-emerald-400' : 'bg-emerald-100 text-emerald-600'}`}><Briefcase size={20} /></div><div><strong className={`mb-1 block text-base font-semibold leading-tight ${isNight ? 'text-white' : 'text-slate-900'}`}>가구값 벌기 (파트타임)</strong> 서류가방 아이콘을 눌러 미니게임을 하고 크레딧을 버세요!</div></div>
             </div>
@@ -2450,7 +2446,7 @@ const App = () => {
         <div className="absolute inset-0 z-40 pointer-events-none max-w-[1280px] mx-auto">
             
             {previewPos && !activeFurniture && (
-                <div className="absolute top-1/2 -translate-y-1/2 right-4 sm:right-6 z-[60] pointer-events-auto" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
+                <div className="edit-actions absolute top-1/2 -translate-y-1/2 right-4 sm:right-6 z-[60] pointer-events-auto" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
                     <div className={`w-[220px] rounded-2xl border p-4 shadow-2xl backdrop-blur-xl animate-in slide-in-from-right-4 ${isNight ? 'bg-slate-900/90 border-indigo-400/30 text-white' : 'bg-white/95 border-indigo-200 text-slate-800'}`}>
                         <div className="mb-3 flex items-center gap-2">
                             <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${isNight ? 'bg-indigo-500/20 text-indigo-300' : 'bg-indigo-100 text-indigo-600'}`}><AppWindow size={18} /></div>
@@ -2467,7 +2463,7 @@ const App = () => {
             )}
             {/* 가구 편집 메뉴 */}
             {activeFurniture && (
-                <div className="absolute top-1/2 -translate-y-1/2 right-4 sm:right-6 z-[60] flex flex-col items-end gap-2 pointer-events-none" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
+                <div className="edit-actions absolute top-1/2 -translate-y-1/2 right-4 sm:right-6 z-[60] flex flex-col items-end gap-2 pointer-events-none" onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
                     <div className={`pointer-events-auto transition-all duration-300 origin-bottom-right ${isColorPickerOpen ? 'scale-100 opacity-100 mb-2' : 'scale-50 opacity-0 h-0 overflow-hidden mb-0'}`}>
                         <div className={`grid grid-cols-6 gap-2 p-3 backdrop-blur-xl rounded-2xl border shadow-2xl place-items-center w-[200px] sm:w-[240px] ${isNight ? 'bg-slate-900/90 border-white/20' : 'bg-white/90 border-slate-200'}`}>
                             {VIVID_PASTELS.map(c => ( <button key={c} onClick={() => setActiveColor(c)} className={`w-6 h-6 rounded-full flex-shrink-0 border-[2px] transition-all shadow-inner ${activeColor === c ? 'border-white scale-125 shadow-lg' : 'border-transparent opacity-50 hover:opacity-100'}`} style={{ backgroundColor: c }} /> ))}
@@ -2485,7 +2481,7 @@ const App = () => {
                 </div>
             )}
             {/* 크레딧 */}
-            <div className="absolute right-4 top-4 z-40 flex flex-col items-stretch gap-3 sm:right-7 sm:top-7">
+            <div className="house-account absolute right-4 top-4 z-40 flex flex-col items-stretch gap-3 sm:right-7 sm:top-7">
               {userName && (
                 <button
                   type="button"
@@ -2495,7 +2491,7 @@ const App = () => {
                   <span className="font-noto text-sm font-bold tracking-wide text-white/90">{userName}님의 방 🏡</span>
                 </button>
               )}
-                <div className={`flex h-[52px] items-center justify-between gap-3 px-2 pr-4 ${bgColor} backdrop-blur-2xl rounded-full border ${borderColor} shadow-2xl box-border ${transitionClass}`}>
+                <div className={`house-coins flex h-[52px] items-center justify-between gap-3 px-2 pr-4 ${bgColor} backdrop-blur-2xl rounded-full border ${borderColor} shadow-2xl box-border ${transitionClass}`}>
                 <div className="w-10 h-10 rounded-full bg-amber-400 flex items-center justify-center shadow-lg shadow-amber-400/20 shrink-0"><Coins size={20} className="text-amber-900" /></div>
                 <div className="flex flex-col justify-center">
                     <span className="text-[8px] font-bold text-slate-400 uppercase tracking-widest leading-none mb-0.5 mt-0.5 font-noto">Total Credits</span>
@@ -2504,7 +2500,7 @@ const App = () => {
                 </div>
             </div>
             {/* 컬러 바 */}
-            <div className={`absolute left-0 right-0 z-30 flex justify-center pointer-events-none px-6 transition-all ${userName ? 'top-[146px]' : 'top-[92px]'}`} onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
+            <div className={`house-palette absolute left-0 right-0 z-30 flex justify-center pointer-events-none px-6 transition-all ${userName ? 'top-[146px]' : 'top-[92px]'}`} onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
                 <div className={`transition-all duration-500 max-w-full sm:max-w-[450px] ${isEditMode && !previewPos ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-10 pointer-events-none'}`}>
                     <div ref={colorScroll.ref} {...colorScroll.props} className={`flex gap-3 p-4 ${bgColor} backdrop-blur-3xl rounded-[2.5rem] border ${borderColor} ${isEditMode && !previewPos ? 'pointer-events-auto' : 'pointer-events-none'} shadow-2xl overflow-x-auto flex-nowrap no-scrollbar touch-pan-x ${transitionClass}`}>
                     {ROOM_COLORS.map(c => ( <button key={c} onClick={(e) => colorScroll.handleChildClick(e, () => { setRooms(prevRooms => prevRooms.map((r, i) => i === selectedRoomIndex ? { ...r, color: c } : r)); })} className={`h-8 w-8 shrink-0 rounded-full border-2 transition-all ${rooms[selectedRoomIndex]?.color === c ? 'border-indigo-500 scale-110 shadow-md' : 'border-transparent opacity-60 hover:opacity-100'}`} style={{ backgroundColor: c }} /> ))}
@@ -2512,8 +2508,9 @@ const App = () => {
                 </div>
             </div>
 
-            {/* 좌하단 메인 조작 메뉴 */}
-            <div className="absolute left-6 z-50 pointer-events-auto flex items-end gap-3 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]" 
+            <MobileControls gameRef={stateRef} night={isNight} edit={isEditMode} toggleEdit={toggleEditMode}
+              play={() => setGameState('game_selection')} account={handleAccountBadgeClick} />
+            <div className="pc-controls absolute left-6 z-50 pointer-events-auto flex items-end gap-3 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]" 
                 style={{ transform: `translateY(-${isEditMode ? (previewPos ? 80 : isFurnitureMenuOpen ? 240 : 80) : 24}px)`, bottom: 0 }}
                 onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
                 <button onClick={toggleEditMode} className={`group relative flex items-center justify-center w-12 h-12 rounded-full transition-all duration-300 shadow-2xl border-2 ${isEditMode ? 'bg-rose-500 border-white text-white scale-110' : `${bgColor} border ${borderColor} ${isNight ? 'text-indigo-400' : 'text-indigo-500'} backdrop-blur-xl hover:bg-indigo-500 hover:text-white ${transitionClass}`}`}>
@@ -2533,7 +2530,7 @@ const App = () => {
                 )}
             </div>
 
-            <div className={`absolute bottom-0 left-0 w-full z-40 pointer-events-none flex flex-col justify-end transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${isEditMode && !previewPos ? 'translate-y-0' : 'translate-y-full'}`} onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
+            <div className={`house-sheet absolute bottom-0 left-0 w-full z-40 pointer-events-none flex flex-col justify-end transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${isEditMode && !previewPos ? 'translate-y-0' : 'translate-y-full'}`} onPointerDown={e => e.stopPropagation()} onPointerMove={e => e.stopPropagation()}>
                 <div className={`w-full ${bgColor} backdrop-blur-2xl border-t ${borderColor} shadow-[0_-20px_40px_-15px_rgba(0,0,0,0.3)] ${isEditMode && !previewPos ? 'pointer-events-auto' : 'pointer-events-none'} flex flex-col ${transitionClass}`}>
                 {isFurnitureMenuOpen ? ( <div className="w-full flex justify-center py-2 cursor-pointer" onClick={() => setIsFurnitureMenuOpen(false)}><div className={`w-12 h-1.5 rounded-full ${isNight ? 'bg-slate-400/30' : 'bg-slate-300'}`} /></div> ) : ( <div className="flex justify-between items-center px-6 py-4 cursor-pointer" onClick={() => setIsFurnitureMenuOpen(true)}><div className="flex items-center gap-3"><div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-400"><Hammer size={20} /></div><span className={`font-bold font-noto ${isNight ? 'text-slate-400' : 'text-slate-600'}`}>가구 배치</span></div><ChevronUp size={20} className={isNight ? 'text-slate-400' : 'text-slate-500'} /></div> )}
                 <div className={`grid transition-[grid-template-rows,opacity] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${isFurnitureMenuOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
@@ -2568,7 +2565,7 @@ const App = () => {
 
             {/* 온스크린 조이스틱 (컨트롤러 방향키) */}
             {isJoystickVisible && !isEditMode && gameState === 'playing' && (
-                <div className="absolute bottom-32 left-6 z-[45] pointer-events-auto animate-in slide-in-from-bottom-4 touch-none"
+                <div className="pc-controls absolute bottom-32 left-6 z-[45] pointer-events-auto animate-in slide-in-from-bottom-4 touch-none"
                      onPointerDown={(e) => { e.stopPropagation(); onJoystickDragStart(e); }} 
                      style={{ transform: `translate(${joystickOffset.x}px, ${joystickOffset.y}px)` }}>
                     <div className={`p-3 rounded-3xl backdrop-blur-md border shadow-2xl ${isNight ? 'bg-slate-800/80 border-slate-700' : 'bg-white/80 border-slate-200'}`}>
@@ -2597,3 +2594,48 @@ const App = () => {
 };
 
 export default App;
+function MobileControls({ gameRef, edit, toggleEdit, play, account, night }) {
+  const [pad, setPad] = useState(true);
+  useEffect(() => {
+    const release = () => {
+      for (const key of 'wasd') gameRef.current.keysPressed[key] = false;
+    };
+    window.addEventListener('blur', release);
+    return () => { release(); window.removeEventListener('blur', release); };
+  }, [gameRef, pad, edit]);
+  return <div className="mobile-controls" data-night={night}>
+    {!edit && pad && <>
+      <div className="move-pad">
+        {[[ 'w', ArrowUp, '위'], ['a', ArrowLeft, '왼쪽'], ['s', ArrowDown, '아래'], ['d', ArrowRight, '오른쪽']].map(([key, Icon, label]) =>
+          <button key={key} aria-label={label + ' 이동'}
+            onPointerDown={e => {
+              e.preventDefault();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              gameRef.current.keysPressed[key] = true;
+            }}
+            onLostPointerCapture={() => { gameRef.current.keysPressed[key] = false; }}>
+            <Icon size={21}/>
+          </button>)}
+      </div>
+      <button className="jump-key" aria-label="점프" onPointerDown={() => jump(gameRef.current)}
+        onClick={e => { if (!e.detail) jump(gameRef.current); }}><ArrowUp size={24}/>점프</button>
+    </>}
+    <nav aria-label="게임 메뉴" className="game-dock">
+      {edit ? <button onClick={toggleEdit}><Check size={20}/>편집 완료</button> : <>
+        <button onClick={() => { gameRef.current.targetRotation = 0; gameRef.current.targetZoom = 1.2; }}><RotateCcw size={19}/>시점</button>
+        <button onClick={toggleEdit}><Armchair size={20}/>꾸미기</button>
+        <button onClick={play}><Briefcase size={19}/>게임</button>
+        <button aria-pressed={pad} onClick={() => setPad(!pad)}><Gamepad2 size={21}/>조작</button>
+        <button onClick={account}><UserRound size={19}/>계정</button>
+      </>}
+    </nav>
+  </div>;
+}
+
+function jump(game) {
+  if (!game.isEditMode && !game.isMovingThroughDoor && game.isMurinSpawned && game.murinJumpStartedAt === null) {
+    game.murinJumpStartedAt = performance.now();
+    game.murinJumpCelebration = false;
+  }
+}
+
