@@ -157,18 +157,19 @@ code {
   .house-tools .music-box > div:not([aria-hidden=true]) { max-width: 64px; }
   .house-screen aside[aria-label="성능 측정"] button[aria-expanded=false] { gap: 5px; padding-inline: 6px; }
   .house-account {
-    top: var(--top); left: var(--left); right: var(--right);
-    flex-direction: row; align-items: center; justify-content: space-between;
+    top: var(--top); right: var(--right);
+    max-width: calc(100% - var(--left) - var(--right) - 158px);
+    flex-direction: column; align-items: flex-end; gap: 6px;
   }
   .house-account button {
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     background: #1e305b80; height: 44px; padding: 0 14px;
   }
   .house-coins { height: 40px; gap: 6px; flex-shrink: 0; margin-left: auto; padding: 0 12px 0 5px; }
   .house-coins > div:first-child { width: 30px; height: 30px; }
   .house-coins span:first-child, .house-tools button[aria-label^="카메라"] { display: none; }
   .house-tools { top: var(--top); left: var(--left); }
-  [data-playing=true] .house-tools { top: calc(var(--top) + 50px); }
+
   .house-tools > div { padding: 0 4px; gap: 2px; height: 46px; }
   .house-tools button[aria-label^="낮"] { width: 44px; height: 44px; background: none; }
   .house-tools button[aria-label^="낮"] > span:first-child { display: none; }
@@ -180,9 +181,10 @@ code {
   [data-open=false].music-box > :is(button:not(.music-toggle),div) { display: none; }
   .music-box .music-volume { height: 40px; }
   .house-screen aside[aria-label="성능 측정"] {
-    top: calc(var(--top) + 50px); bottom: auto !important; right: var(--right) !important;
+    top: calc(var(--top) + 50px); bottom: auto !important; left: var(--left); right: auto !important;
     max-height: 65dvh; overflow: auto;
   }
+  .house-screen aside[aria-label="성능 측정"]:has([aria-expanded=true]) { top: calc(var(--top) + 96px); }
   .house-screen:has(.music-box[data-open=true]), .house-screen[data-edit=true] {
     aside[aria-label="성능 측정"] { display: none; }
   }
@@ -206,7 +208,7 @@ code {
   .move-pad button:first-child { grid-column: 2; }
   .move-pad button:nth-child(2) { grid-column: 1; }
   .jump-key { right: var(--right); width: 64px; height: 64px; background: #6059ed; color: white; border-radius: 50%; }
-  [data-edit=true] .game-dock { left: auto; width: 84px; bottom: auto; top: calc(var(--top) + 50px); padding: 0; }
+  [data-edit=true] .game-dock { left: var(--left); right: auto; width: 84px; bottom: auto; top: calc(var(--top) + 50px); padding: 0; }
   .house-sheet > div { padding: 0 var(--right) var(--base) var(--left); }
   .house-sheet .flex-col { max-height: 34dvh; }
   .house-sheet .overflow-x-auto { flex-shrink: 0; padding-block: 6px; }
@@ -217,9 +219,6 @@ code {
 }
 
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 540px) {
-  .house-account { left: 36%; }
-  [data-playing=true] .house-tools { top: var(--top); }
-  [data-edit=true] .game-dock { left: var(--left); right: auto; top: calc(var(--top) + 48px); }
   .house-palette { top: var(--top); left: 25%; right: 20%; }
   [data-edit=true] .house-account button { visibility: hidden; }
   .house-sheet .overflow-hidden > div { max-height: 38dvh; flex-direction: row; }
